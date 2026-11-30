@@ -16,3 +16,6 @@ cryptography==50.0.2
 
 # Reads the passphrase 1.4.x saved in Windows Credential Manager / macOS Keychain (for those backups)
 keyring==25.7.0
+
+# Certificates for the update check when Windows does not yet trust GitHub's
+certifi==2026.11.20

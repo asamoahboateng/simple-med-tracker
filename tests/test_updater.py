@@ -182,6 +182,30 @@ def test_download_unreachable(tmp_path):
         updater.download(m, tmp_path, timeout=2, allowed_hosts=HOSTS)
 
 
+def test_unreachable_message_gives_the_reason(tmp_path):
+    with pytest.raises(updater.UpdateError, match=r"Could not reach the update server\. .*\(.+\)"):
+        updater.fetch_manifest("http://127.0.0.1:1/latest.json", timeout=2, allowed_hosts=HOSTS)
+
+
+def test_certificate_failure_retries_with_bundled_certificates(server, monkeypatch):
+    """Windows may not yet trust GitHub's certificate (it adds some only when a browser visits)."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    real_urlopen, contexts = urllib.request.urlopen, []
+
+    def urlopen(request, timeout=None, context=None):
+        contexts.append(context)
+        if context is None:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))
+        return real_urlopen(request, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert updater.fetch_manifest(server["base"] + "/latest.json", allowed_hosts=HOSTS).version == "1.2.0"
+    assert contexts[0] is None and isinstance(contexts[1], ssl.SSLContext)
+    assert contexts[1].cert_store_stats()["x509_ca"] > 0
+
+
 def test_download_replaces_older_file(server, tmp_path):
     (tmp_path / "MedTracker-Setup-1.2.0.exe").write_bytes(b"old")
     path = updater.download(local_manifest(server), tmp_path, allowed_hosts=HOSTS)

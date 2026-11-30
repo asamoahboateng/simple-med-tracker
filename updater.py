@@ -12,6 +12,7 @@ downloads the installer, checks its size and SHA-256, and runs it silently.
 import hashlib
 import json
 import re
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -113,15 +114,34 @@ def parse_manifest(data, allowed_hosts=config.UPDATE_ALLOWED_HOSTS) -> Manifest:
     return manifest
 
 
+def _bundled_context():
+    """An SSL context with the certificates shipped with MedTracker (certifi), or None."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError):
+        return None
+
+
 def _open(url: str, timeout: float, allowed_hosts):
     """Open `url` and make sure we ended up on an approved host after redirects."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        response = urllib.request.urlopen(request, timeout=timeout)
+        try:
+            response = urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.URLError as exc:
+            # Windows adds some trusted certificates only when a browser first needs them, so the
+            # computer's own list can miss GitHub's: try again with the certificates we ship.
+            context = _bundled_context() if isinstance(exc.reason, ssl.SSLCertVerificationError) else None
+            if context is None:
+                raise
+            response = urllib.request.urlopen(request, timeout=timeout, context=context)
     except urllib.error.HTTPError as exc:
         raise UpdateError(f"The update server answered with an error ({exc.code}).") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        raise UpdateError("Could not reach the update server. Check the internet connection.") from exc
+        reason = getattr(exc, "reason", None) or exc
+        raise UpdateError("Could not reach the update server. Check the internet connection. "
+                          f"({reason})") from exc
     try:
         _check_host(response.geturl(), allowed_hosts)
     except UpdateError:
