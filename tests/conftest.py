@@ -166,10 +166,10 @@ def isolated_settings(qapp, tmp_path, monkeypatch):
     """Point every QSettings the app uses at a temporary file (never this computer's settings)."""
     from PySide6.QtCore import QSettings
 
-    from ui import cloud_backup_flow, theme, update_flow
+    from ui import cloud_backup_flow, theme, update_flow, users
 
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    for module in (cloud_backup_flow, theme, update_flow):
+    for module in (cloud_backup_flow, theme, update_flow, users):
         monkeypatch.setattr(module, "_settings", lambda: settings)
     monkeypatch.setattr(update_flow.UpdateController, "start_auto_check", lambda self: None)
     return settings

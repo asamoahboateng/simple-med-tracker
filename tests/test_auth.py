@@ -277,3 +277,35 @@ def test_users_page_hides_the_button_from_user_admins(qapp, conn):
     admin_id = make_user(conn, "kofi", "Kofi Asante", role=auth.USERADMIN)
     page = UsersPage(conn, auth.User(admin_id, "kofi", "Kofi Asante", auth.USERADMIN))
     assert page.delete_btn.isHidden()
+
+
+def test_users_page_shows_cards_and_switches_to_a_list(isolated_settings, conn):
+    from ui.users import UsersPage
+    make_user(conn, approve=False)
+    page = UsersPage(conn, auth.SUPERADMIN_USER)
+    page.refresh()
+    assert page.stack.currentWidget() is page.cards
+    assert page.view_btn.text().endswith("List view")
+    page.cards.setCurrentIndex(page.proxy.index(0, 0))       # clicking a card selects the user
+    assert page._selected()["username"] == "ama"
+    assert page.approve_btn.isEnabled()
+    page.view_btn.click()
+    assert page.stack.currentWidget() is page.view
+    assert page.view_btn.text().endswith("Card view")
+    assert page._selected()["username"] == "ama"               # the same user stays selected
+    assert UsersPage(conn, auth.SUPERADMIN_USER).stack.currentWidget().objectName() == "usersTable"
+    page.view_btn.click()
+    assert page.stack.currentWidget() is page.cards
+
+
+def test_user_card_is_painted(isolated_settings, conn):
+    from PySide6.QtGui import QPixmap
+    from ui.users import UsersPage
+    make_user(conn)
+    page = UsersPage(conn, auth.SUPERADMIN_USER)
+    page.resize(900, 600)
+    page.refresh()
+    page.show()
+    assert page.cards.sizeHintForIndex(page.proxy.index(0, 0)).width() > 200
+    assert not page.cards.grab().isNull() and isinstance(page.cards.grab(), QPixmap)
+    page.close()

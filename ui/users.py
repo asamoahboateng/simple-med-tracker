@@ -1,13 +1,15 @@
 """ui/users.py - Users: approve new accounts, revoke or restore access, roles and passwords."""
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QRectF, QSettings, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout,
-    QWidget,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListView, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 import auth
-from ui.models import Column, RecordTableModel, TableProxy, make_table, use_pills
+from ui import theme
+from ui.models import GREY, STATUS_COLOURS, Column, RecordTableModel, TableProxy, make_table, use_pills
 from ui.widgets import (
     Card, ask_yes_no, hint_label, make_button, page_header, page_layout, show_error, show_info,
     style_dialog_buttons,
@@ -24,6 +26,13 @@ USER_COLUMNS = [
     Column("decided_by", "Approved / revoked by"),
     Column("decided_at", "On"),
 ]
+
+CARD_WIDTH, CARD_HEIGHT = 280, 132
+
+
+def _settings() -> QSettings:
+    return QSettings("MedTracker", "MedTracker")
+
 
 FILTERS = [("Everyone", None), ("Awaiting approval", auth.PENDING), ("Active", auth.ACTIVE),
            ("Revoked", auth.REVOKED)]
@@ -64,6 +73,82 @@ class PasswordDialog(QDialog):
         layout.addWidget(buttons)
 
 
+class UserCardDelegate(QStyledItemDelegate):
+    """Draws one user as a card: initials, name, username, role, status pill and permissions."""
+
+    def __init__(self, row_for, parent=None):
+        super().__init__(parent)
+        self.row_for = row_for          # index -> the user's row dict
+
+    def sizeHint(self, option, index):
+        return QSize(theme.px(CARD_WIDTH), theme.px(CARD_HEIGHT))
+
+    def paint(self, painter: QPainter, option, index):
+        row = self.row_for(index)
+        selected = bool(option.state & QStyle.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        card = QRectF(option.rect).adjusted(4, 4, -4, -4)
+        painter.setPen(QPen(QColor(theme.ACCENT if selected else theme.BORDER), 2 if selected else 1))
+        fill = QColor(theme.ACCENT if selected else theme.SURFACE)
+        if selected:
+            fill.setAlphaF(0.08)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(card, 10, 10)
+
+        pad = theme.px(14)
+        size = theme.px(44)
+        avatar = QRectF(card.x() + pad, card.y() + pad, size, size)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(theme.ACCENT))
+        painter.drawEllipse(avatar)
+        initials = "".join(part[0] for part in row["full_name"].split()[:2]).upper() or "?"
+        font = QFont(option.font)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("white"))
+        painter.drawText(avatar, Qt.AlignCenter, initials)
+
+        left = avatar.right() + theme.px(12)
+        width = card.right() - pad - left
+        metrics = painter.fontMetrics()
+        line = metrics.height() + 2
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(QRectF(left, avatar.y(), width, line), Qt.AlignLeft | Qt.AlignVCenter,
+                         metrics.elidedText(row["full_name"], Qt.ElideRight, int(width)))
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        painter.drawText(QRectF(left, avatar.y() + line, width, line), Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(f"@{row['username']} · {row['role_name']}",
+                                                          Qt.ElideRight, int(width)))
+
+        small = QFont(option.font)
+        small.setPointSizeF(max(small.pointSizeF() - 1.5, 8))
+        small.setBold(True)
+        painter.setFont(small)
+        metrics = painter.fontMetrics()
+        colours = STATUS_COLOURS.get(row["status_name"]) or GREY
+        height = metrics.height() + 6
+        pill = QRectF(card.x() + pad, avatar.bottom() + theme.px(12),
+                      metrics.horizontalAdvance(row["status_name"]) + 20, height)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(colours[0]))
+        painter.drawRoundedRect(pill, height / 2, height / 2)
+        painter.setPen(QColor(colours[1]))
+        painter.drawText(pill, Qt.AlignCenter, row["status_name"])
+
+        small.setBold(False)
+        painter.setFont(small)
+        painter.setPen(QColor(theme.TEXT_MUTED))
+        details = f"Sign-in code: {row['pin_text']}   Can delete: {row['delete_text']}"
+        painter.drawText(QRectF(card.x() + pad, pill.bottom() + 4, card.width() - 2 * pad, height),
+                         Qt.AlignLeft | Qt.AlignVCenter,
+                         painter.fontMetrics().elidedText(details, Qt.ElideRight,
+                                                          int(card.width() - 2 * pad)))
+        painter.restore()
+
+
 class UsersPage(QWidget):
     data_changed = Signal()
 
@@ -81,9 +166,33 @@ class UsersPage(QWidget):
                                             or row["status"] == self.filter.currentData())
         self.filter.currentIndexChanged.connect(self._refilter)
         self.view = make_table(self.model, self.proxy)
+        self.view.setObjectName("usersTable")
         use_pills(self.view, USER_COLUMNS, "status_name")
         self.view.selectionModel().selectionChanged.connect(self._update_buttons)
         self.view.doubleClicked.connect(lambda _index: self.approve())
+
+        # The same users as cards, sharing the table's selection so the buttons work in both.
+        self.cards = QListView()
+        self.cards.setObjectName("usersCards")
+        self.cards.setViewMode(QListView.IconMode)
+        self.cards.setResizeMode(QListView.Adjust)
+        self.cards.setMovement(QListView.Static)
+        self.cards.setUniformItemSizes(True)
+        self.cards.setSpacing(4)
+        self.cards.setModel(self.proxy)
+        self.cards.setSelectionModel(self.view.selectionModel())
+        self.cards.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.cards.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.cards.setItemDelegate(UserCardDelegate(
+            lambda index: self.model.row_dict(self.proxy.mapToSource(index).row()), self.cards))
+        self.cards.doubleClicked.connect(lambda _index: self.approve())
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.cards)
+        self.stack.addWidget(self.view)
+        self.view_btn = make_button("")
+        self.view_btn.clicked.connect(lambda: self._show_view(
+            "cards" if self.stack.currentWidget() is self.view else "list"))
+        self._show_view(_settings().value("users/view", "cards"), remember=False)
 
         self.approve_btn = make_button("Approve", "primary")
         self.revoke_btn = make_button("Revoke access", "danger")
@@ -111,7 +220,8 @@ class UsersPage(QWidget):
             note.setWordWrap(False)
             card.header.insertWidget(1, note)
         card.header.addWidget(self.filter)
-        card.body.addWidget(self.view)
+        card.header.addWidget(self.view_btn)
+        card.body.addWidget(self.stack)
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 4, 0, 0)
         for button in (self.approve_btn, self.revoke_btn, self.role_btn, self.delete_btn,
@@ -125,6 +235,14 @@ class UsersPage(QWidget):
         layout.addWidget(self.header)
         layout.addWidget(card, 1)
         self._update_buttons()
+
+    def _show_view(self, which: str, remember: bool = True):
+        """Show the users as "cards" or as a "list" (the table); the button offers the other."""
+        list_view = which == "list"
+        self.stack.setCurrentWidget(self.view if list_view else self.cards)
+        self.view_btn.setText("▦  Card view" if list_view else "☰  List view")
+        if remember:
+            _settings().setValue("users/view", "list" if list_view else "cards")
 
     # --- data ------------------------------------------------------------------
     def refresh(self):
