@@ -14,7 +14,7 @@ from ui.edit_entry import DeleteEntryDialog, EditEntryDialog
 from ui.models import Column, RecordTableModel, TableProxy, int_fmt, make_table, use_pills
 from ui.responsive import FlowLayout
 from ui.widgets import (
-    Card, SearchComboBox, ask_yes_no, hint_label, make_button, make_date_edit, page_header,
+    Card, SearchComboBox, ask_to_delete, hint_label, make_button, make_date_edit, page_header,
     page_layout, show_error, show_info, to_py_date,
 )
 
@@ -203,11 +203,12 @@ class LogPage(QWidget):
         extra = (f"\nPatient: {first['patient_id'] or '-'}   Prescriber: {first['prescriber'] or '-'}"
                  if first["type"] == logic.DISPENSED
                  else f"\nReason: {first['reason']}" if first["type"] == logic.REMOVED else "")
-        if not ask_yes_no(
+        if not ask_to_delete(
                 self,
                 f"The most recent entry (saved {first['entered_at']}, dated {first['date']}):\n\n"
-                f"{details}{extra}\n\nDelete this entry permanently?",
-                title="Undo last entry", yes_text="Delete entry", no_text="Cancel"):
+                f"{details}{extra}\n\nDelete this entry? It can be put back from the Audit Log.",
+                title="Undo last entry", subtitle="Delete the most recent entry",
+                yes_text="Delete entry"):
             return
         try:
             logic.undo_last_entry(self.conn, expected_group=first["entry_group"],

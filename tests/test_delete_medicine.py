@@ -124,7 +124,7 @@ def dialog_for(qapp, conn, monkeypatch):
     monkeypatch.setattr(ui_medicine, "show_info", lambda parent, text, title="": infos.append(text))
 
     def make(name, answer=True):
-        monkeypatch.setattr(ui_medicine, "ask_yes_no",
+        monkeypatch.setattr(ui_medicine, "ask_to_delete",
                             lambda parent, text, **k: asked.append((text, k)) or answer)
         row = next(r for r in logic.medicine_rows(conn) if r["name"] == name)
         return ui_medicine.EditMedicineDialog(conn, row, can_delete=lambda: True, user_name="Ama")
@@ -146,7 +146,7 @@ def test_delete_asks_first_and_cancel_keeps_it(dialog_for, conn):
     dialog.delete_medicine()
     text, options = dialog_for.asked[0]
     assert "Delete 'Paracetamol'?" in text and "Deleted Medicines page" in text
-    assert options.get("yes_text") == "Delete"
+    assert options.get("yes_text") == "Delete" and options.get("title") == "Delete medicine"
     assert logic.find_live_medicine(conn, "Paracetamol") is not None
 
 
@@ -176,7 +176,7 @@ def test_permission_checked_again_when_deleting(dialog_for, conn, monkeypatch):
     errors = []
     monkeypatch.setattr(ui_medicine, "show_error", lambda parent, text, title="": errors.append(text))
     row = logic.medicine_rows(conn)[0]
-    monkeypatch.setattr(ui_medicine, "ask_yes_no", lambda *a, **k: True)
+    monkeypatch.setattr(ui_medicine, "ask_to_delete", lambda *a, **k: True)
     dialog = ui_medicine.EditMedicineDialog(conn, row, can_delete=lambda: allowed[0])
     allowed[0] = False                                   # the superadmin took it away meanwhile
     dialog.delete_medicine()
@@ -215,3 +215,23 @@ def test_restore_needs_permission(qapp, conn):
     page.refresh()
     page.view.setCurrentIndex(page.proxy.index(0, 0))
     assert not page.restore_btn.isEnabled()
+
+
+def test_delete_confirmation_is_red_and_cancel_is_default(qapp):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QDialog, QPushButton
+    from ui import theme
+    from ui.widgets import ask_to_delete
+    seen = {}
+
+    def inspect():
+        dialog = next(w for w in QApplication.topLevelWidgets()
+                      if isinstance(w, QDialog) and w.isVisible())
+        yes = dialog.findChild(QPushButton, "dangerConfirm")
+        cancel = next(b for b in dialog.findChildren(QPushButton) if b.text() == "Cancel")
+        seen.update(red=theme.RED in yes.styleSheet(), default=cancel.isDefault())
+        dialog.reject()
+
+    QTimer.singleShot(0, inspect)
+    assert ask_to_delete(None, "Delete 'X'?", title="Delete medicine") is False
+    assert seen == {"red": True, "default": True}

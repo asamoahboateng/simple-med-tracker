@@ -8,7 +8,7 @@ import logic
 from ui import theme
 from ui.units import unit_picker
 from ui.widgets import (
-    ask_yes_no, dialog_header, make_button, show_error, show_info, style_dialog_buttons,
+    ask_to_delete, dialog_header, make_button, show_error, show_info, style_dialog_buttons,
 )
 
 
@@ -137,10 +137,10 @@ class EditMedicineDialog(QDialog):
         stock = int(self.medicine["stock"])
         stock_note = (f"It still has {stock:,} {self.medicine['unit']} in stock. "
                       if stock > 0 else "")
-        if not ask_yes_no(self, f"Delete '{name}'?\n\n{stock_note}It will be left out of stock, "
-                          f"search, the log and reports. You can restore it, with all its "
-                          f"batches and log, on the Deleted Medicines page.",
-                          title="Delete medicine", yes_text="Delete", no_text="Cancel"):
+        if not ask_to_delete(self, f"Delete '{name}'?\n\n{stock_note}It will be left out of stock, "
+                             f"search, the log and reports. You can restore it, with all its "
+                             f"batches and log, on the Deleted Medicines page.",
+                             title="Delete medicine", subtitle=name, yes_text="Delete"):
             return
         try:
             logic.delete_medicine(self.conn, self.medicine["id"], deleted_by=self.user_name)

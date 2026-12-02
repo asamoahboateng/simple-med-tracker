@@ -431,3 +431,53 @@ def ask_yes_no(parent, message: str, title: str = "Please confirm",
     box.addButton(no_text, QMessageBox.NoRole)
     box.exec()
     return box.clickedButton() is yes
+
+
+def ask_to_delete(parent, message: str, title: str, subtitle: str = "",
+                  yes_text: str = "Delete", no_text: str = "Cancel") -> bool:
+    """
+    A red confirmation for deleting something: red header, the message on a red tint and a
+    solid red button. Cancel has the focus, so pressing Enter doesn't delete by accident.
+    """
+    from PySide6.QtWidgets import QDialog, QDialogButtonBox
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(title)
+    width = 520
+    dialog.setFixedWidth(width)
+    box = QFrame()
+    box.setObjectName("dangerMessage")
+    box.setStyleSheet(f"QFrame#dangerMessage {{ background: {theme.tint(theme.RED, 0.10)};"
+                      f" border: 1px solid {theme.tint(theme.RED, 0.35)}; border-radius: 8px; }}"
+                      f" QLabel {{ background: transparent; color: {theme.TEXT}; }}")
+    text = QLabel(message)
+    text.setWordWrap(True)
+    box_layout = QVBoxLayout(box)
+    box_layout.setContentsMargins(12, 10, 12, 10)
+    box_layout.addWidget(text)
+    # Qt sizes wrapped text for the wrong width; give it the height it needs at this width
+    # (dialog margins 40, box margins 24, border 2).
+    text.ensurePolished()                       # the app's text size applies first
+    text.setMinimumHeight(text.heightForWidth(width - 40 - 24 - 2))
+    buttons = QDialogButtonBox()
+    cancel = buttons.addButton(no_text, QDialogButtonBox.RejectRole)
+    yes = buttons.addButton(yes_text, QDialogButtonBox.DestructiveRole)
+    yes.setObjectName("dangerConfirm")
+    yes.setCursor(Qt.PointingHandCursor)
+    yes.setMinimumWidth(110)
+    yes.setStyleSheet(f"QPushButton {{ background: {theme.RED}; color: white; border: none;"
+                      f" font-weight: 700; padding: 8px 16px; border-radius: 8px; }}"
+                      f" QPushButton:hover {{ background: {QColor(theme.RED).darker(115).name()}; }}")
+    yes.setAutoDefault(False)
+    cancel.setDefault(True)
+    yes.clicked.connect(dialog.accept)
+    cancel.clicked.connect(dialog.reject)
+
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(20, 20, 20, 16)
+    layout.setSpacing(14)
+    layout.addWidget(dialog_header(title, subtitle, "⚠", theme.RED))
+    layout.addWidget(box)
+    layout.addWidget(buttons)
+    cancel.setFocus()
+    return dialog.exec() == QDialog.Accepted
