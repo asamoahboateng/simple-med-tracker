@@ -390,7 +390,7 @@ class MainWindow(QMainWindow):
             row.addSpacing(8)
         for text, tip, slot in (
                 ("A−", "Smaller text (Ctrl+−)", lambda: self.change_zoom(theme.step_zoom(-1))),
-                (f"{round(theme.zoom * 100)}%", "Normal text size (Ctrl+0)", lambda: self.change_zoom(1.0)),
+                (f"{round(theme.zoom * 100)}%", "Normal text size (Ctrl+0)", lambda: self.change_zoom(theme.DEFAULT_ZOOM)),
                 ("A+", "Larger text (Ctrl++)", lambda: self.change_zoom(theme.step_zoom(1)))):
             button = QPushButton(text)
             button.setProperty("kind", "link")
@@ -485,7 +485,7 @@ class MainWindow(QMainWindow):
         bigger = self._action(sizes, "Larger", lambda: self.change_zoom(theme.step_zoom(1)))
         bigger.setShortcuts([QKeySequence.ZoomIn, QKeySequence("Ctrl+=")])
         self._action(sizes, "Smaller", lambda: self.change_zoom(theme.step_zoom(-1)), QKeySequence.ZoomOut)
-        self._action(sizes, "Normal", lambda: self.change_zoom(1.0), "Ctrl+0")
+        self._action(sizes, "Normal", lambda: self.change_zoom(theme.DEFAULT_ZOOM), "Ctrl+0")
         sizes.addSeparator()
         group = QActionGroup(self)
         for level in theme.ZOOM_LEVELS:

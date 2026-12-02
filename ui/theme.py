@@ -110,7 +110,8 @@ def save_preset(name: str) -> None:
 # Scales text, padding and row heights so the app fits small screens (zoom out)
 # or is easier to read (zoom in). Charts keep their drawn size.
 ZOOM_LEVELS = (0.8, 0.9, 1.0, 1.1, 1.25, 1.4, 1.6)
-zoom = 1.0
+DEFAULT_ZOOM = 0.8   # "Normal" text size, used until the user picks another
+zoom = DEFAULT_ZOOM
 
 
 def px(size: float) -> int:
@@ -120,22 +121,22 @@ def px(size: float) -> int:
 
 def saved_zoom() -> float:
     try:
-        value = float(_settings().value("appearance/zoom", 1.0))
+        value = float(_settings().value("appearance/zoom", DEFAULT_ZOOM))
     except (TypeError, ValueError):
-        return 1.0
-    return value if value in ZOOM_LEVELS else 1.0
+        return DEFAULT_ZOOM
+    return value if value in ZOOM_LEVELS else DEFAULT_ZOOM
 
 
 def set_zoom(value: float) -> None:
     """Set and remember the zoom. Widgets created afterwards use it."""
     global zoom
-    zoom = value if value in ZOOM_LEVELS else 1.0
+    zoom = value if value in ZOOM_LEVELS else DEFAULT_ZOOM
     _settings().setValue("appearance/zoom", zoom)
 
 
 def step_zoom(steps: int) -> float:
     """The zoom level `steps` places bigger (+) or smaller (-) than the current one."""
-    i = ZOOM_LEVELS.index(zoom) if zoom in ZOOM_LEVELS else ZOOM_LEVELS.index(1.0)
+    i = ZOOM_LEVELS.index(zoom) if zoom in ZOOM_LEVELS else ZOOM_LEVELS.index(DEFAULT_ZOOM)
     return ZOOM_LEVELS[min(max(i + steps, 0), len(ZOOM_LEVELS) - 1)]
 
 
