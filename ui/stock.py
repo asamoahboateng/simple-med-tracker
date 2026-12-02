@@ -169,7 +169,8 @@ class StockPage(QWidget):
     def _edit_medicine(self, index):
         """Double-clicking a medicine opens the Edit Medicine pop-up."""
         row = self.med_model.row_dict(self.med_proxy.mapToSource(index).row())
-        if EditMedicineDialog(self.conn, row, self, can_delete=self.can_delete).exec():
+        if EditMedicineDialog(self.conn, row, self, can_delete=self.can_delete,
+                              user_name=self.user_name).exec():
             self.data_changed.emit()
 
     def _edit_batch(self, index):

@@ -253,7 +253,7 @@ def test_version_7_database_gets_the_permission_column(tmp_path):
     conn.close()
     conn = db.connect(path)
     assert db.get_user(conn, 1)["can_delete_medicines"] == 0
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
 
 
 def test_users_page_toggles_the_permission(qapp, conn):

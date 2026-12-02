@@ -424,6 +424,12 @@ If MedTracker runs from source, or on a Mac or Linux, it tells you a new version
 - **Audit Log**: every quantity correction, delete and undo is recorded automatically with who
   did it, when, the optional **Reason** typed in the pop-up, and a full copy of the entry (so
   deleted entries can still be read). The audit log can be filtered and exported, but not changed. A change that would make a batch go below zero is blocked.
+  To reverse a change, select it and click **Undo this change**: a deleted or undone entry is put
+  back where it was in the log (all rows of a split dispensing together), and a correction goes
+  back to the old quantity. The undo is recorded as a **RESTORED** row and the original row shows
+  when and by whom it was undone. It is blocked if the stock it needs has been used since, if the
+  entry was corrected again, or if its medicine is deleted (restore the medicine first). For an
+  entry deleted before this feature existed whose batch is gone, you are asked for the batch's expiry date.
 - **Remove Stock** (Ctrl+R, or **Remove stock** in the sidebar): for expired, recalled, damaged or
   lost stock. Choose the medicine and a reason. The batch is optional: pick one from the list
   (expired batches are included and marked) and its whole remaining quantity is filled in, or leave
@@ -435,11 +441,12 @@ If MedTracker runs from source, or on a Mac or Linux, it tells you a new version
   there when the batch came in one delivery; otherwise correct each delivery in the log.
   Other values are calculated and can't be edited.
 - **Delete a medicine**: double-click it on Stock & Batches and click **Delete medicine**, then
-  confirm. Only a medicine with no stock and nothing in the log can be deleted (e.g. one added by
-  mistake); for any other the button is greyed out, so no history is ever lost.
-  You're asked to confirm first, and it can't be undone. Only the
-  superadmin, and anyone the superadmin allows (**Users → Allow deleting medicines**), sees the
-  button.
+  confirm. Nothing is lost: the medicine is only hidden, with its batches and log, from Stock &
+  Batches, Search, the Dispensing Log, the dashboard, reports and the medicine drop-downs.
+  **Deleted Medicines** in the sidebar lists them with when and by whom they were deleted; click
+  one to see its log, and **Restore medicine** to bring it back as it was. A deleted medicine's
+  name can't be reused until it is restored. Only the superadmin, and anyone the superadmin
+  allows (**Users → Allow deleting medicines**), can delete and restore medicines.
 - **Colours**: **View → Colour theme** switches between Bottle green, Navy, Ocean blue, Teal,
   Plum and Charcoal. The change applies at once and is remembered on that computer. Red, amber
   and green keep their meaning (expired, expiring, OK) in every theme. The theme colours the whole

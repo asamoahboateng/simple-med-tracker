@@ -56,6 +56,7 @@ BATCH_USED_UP = "Used up"
 AUDIT_EDITED = "EDITED"
 AUDIT_DELETED = "DELETED"
 AUDIT_UNDONE = "UNDONE"
+AUDIT_RESTORED = "RESTORED"      # a change above, undone from the Audit Log
 
 
 # --------------------------------------------------------------------------
@@ -72,6 +73,13 @@ class InsufficientStockError(ValidationError):
 
 class ExpiredBatchError(ValidationError):
     """The chosen batch has expired."""
+
+
+class ExpiryNeededError(ValidationError):
+    """
+    Putting back a deleted entry needs its batch, which is gone, and the audit row is
+    too old to say when the batch expires. Ask the user and pass it as `expiry`.
+    """
 
 
 # --------------------------------------------------------------------------
@@ -273,9 +281,25 @@ def load_batch_stock(conn, medicine_id: int) -> list[BatchStock]:
     ]
 
 
+def is_deleted(medicine) -> bool:
+    """True for a medicine row that was deleted (it can be restored)."""
+    return bool(medicine["deleted_at"])
+
+
+def _deleted_message(medicine) -> str:
+    return (f"'{medicine['name']}' was deleted. Restore it on the Deleted Medicines page "
+            f"to use it again.")
+
+
+def find_live_medicine(conn, name: str):
+    """A medicine in use, by name (ignoring case), or None. Deleted medicines are left out."""
+    med = db.find_medicine(conn, clean(name))
+    return None if med is None or is_deleted(med) else med
+
+
 def batches_with_stock(conn, medicine_name: str) -> list[BatchStock]:
     """Batches the user may pick in the Remove Stock dialog (expired ones included)."""
-    med = db.find_medicine(conn, clean(medicine_name))
+    med = find_live_medicine(conn, medicine_name)
     if med is None:
         return []
     return removable_batches(load_batch_stock(conn, med["id"]))
@@ -283,7 +307,7 @@ def batches_with_stock(conn, medicine_name: str) -> list[BatchStock]:
 
 def dispensable_batches(conn, medicine_name: str, on_date) -> list[BatchStock]:
     """Batches the user may pick in the Record Dispensed dialog."""
-    med = db.find_medicine(conn, clean(medicine_name))
+    med = find_live_medicine(conn, medicine_name)
     if med is None:
         return []
     return usable_batches(load_batch_stock(conn, med["id"]), to_date(on_date))
@@ -357,6 +381,8 @@ def add_stock(conn, stock_date, medicine_name, quantity, batch_no, expiry_date,
 
     with db.transaction(conn):
         med = db.find_medicine(conn, medicine_name)
+        if med is not None and is_deleted(med):
+            raise ValidationError(_deleted_message(med))
         created_medicine = med is None
         if created_medicine:
             unit = require_text(unit, "Unit (for a new medicine)")
@@ -435,6 +461,8 @@ def dispense(conn, dispense_date, medicine_name, quantity, batch_no: str | None 
         if med is None:
             raise ValidationError(
                 f"'{medicine_name}' is not in the list of medicines. Add stock for it first.")
+        if is_deleted(med):
+            raise ValidationError(_deleted_message(med))
         batches = load_batch_stock(conn, med["id"])
 
         if batch_no:
@@ -497,6 +525,8 @@ def remove_stock(conn, remove_date, medicine_name, quantity, reason, batch_no: s
         med = db.find_medicine(conn, medicine_name)
         if med is None:
             raise ValidationError(f"'{medicine_name}' is not in the list of medicines.")
+        if is_deleted(med):
+            raise ValidationError(_deleted_message(med))
         batches = load_batch_stock(conn, med["id"])
 
         if batch_no:
@@ -581,7 +611,7 @@ def edit_quantity(conn, tx_id: int, new_quantity, changed_by: str = "", reason: 
 
 
 def _edit_quantity(conn, tx_id: int, new_quantity: int, changed_by: str, reason: str,
-                   now: datetime | None) -> int:
+                   now: datetime | None, action: str = AUDIT_EDITED) -> int:
     """edit_quantity() inside a transaction the caller has already started."""
     tx = db.get_transaction(conn, tx_id)
     if tx is None:
@@ -601,7 +631,7 @@ def _edit_quantity(conn, tx_id: int, new_quantity: int, changed_by: str, reason:
             f"This entry must be at least {old_quantity - lowest} {tx['unit']}.")
 
     if stock_change:
-        db.add_audit(conn, tx, action=AUDIT_EDITED, changed_at=_now_text(now),
+        db.add_audit(conn, tx, action=action, changed_at=_now_text(now),
                      changed_by=clean(changed_by), new_quantity=new_quantity,
                      reason=clean(reason))
         db.update_transaction_quantity(conn, tx_id, new_quantity, stock_change)
@@ -650,6 +680,8 @@ def create_medicine(conn, name, unit, reorder_level=0, note="") -> int:
     with db.transaction(conn):
         existing = db.find_medicine(conn, name)
         if existing is not None:
+            if is_deleted(existing):
+                raise ValidationError(_deleted_message(existing))
             raise ValidationError(f"'{existing['name']}' already exists.")
         db.add_unit(conn, unit)                 # a unit typed here joins the list
         return db.create_medicine(conn, name, unit, level, clean(note))
@@ -712,6 +744,9 @@ def _rename_medicine(conn, medicine_id: int, new_name: str) -> None:
     """rename_medicine() inside a transaction the caller has already started."""
     existing = db.find_medicine(conn, new_name)
     if existing is not None and existing["id"] != medicine_id:
+        if is_deleted(existing):
+            raise ValidationError(f"A deleted medicine is already called '{existing['name']}'. "
+                                  f"Restore it on the Deleted Medicines page, or pick another name.")
         raise ValidationError(f"'{existing['name']}' already exists.")
     db.update_medicine(conn, medicine_id, name=new_name)
 
@@ -725,28 +760,38 @@ def edit_medicine(conn, medicine_id: int, name, unit, reorder_level, note) -> No
                                  note=note)
 
 
-def can_delete_medicine(conn, medicine_id: int) -> bool:
-    """True when the medicine has no stock and nothing in the log."""
-    return db.medicine_entry_count(conn, medicine_id) == 0
-
-
-def delete_medicine(conn, medicine_id: int) -> str:
+def delete_medicine(conn, medicine_id: int, deleted_by: str = "",
+                    now: datetime | None = None) -> str:
     """
-    Delete a medicine that has no stock and nothing in the log (e.g. added by mistake).
-    Returns its name. Medicines with history can't be deleted: the log would lose it.
+    Delete a medicine (a soft delete: it is only marked deleted). It disappears from every
+    list, search, total and report, with its batches and log, until it is restored.
+    Returns its name.
     """
     with db.transaction(conn):
         medicine = db.get_medicine(conn, medicine_id)
         if medicine is None:
             raise ValidationError("That medicine no longer exists.")
-        entries = db.medicine_entry_count(conn, medicine_id)
-        if entries:
-            raise ValidationError(
-                f"'{medicine['name']}' can't be deleted because it has {entries:,} "
-                f"{'entry' if entries == 1 else 'entries'} in the log. Only a medicine with no "
-                f"stock and nothing in the log can be deleted.")
-        db.delete_medicine(conn, medicine_id)
+        if is_deleted(medicine):
+            raise ValidationError(f"'{medicine['name']}' was already deleted.")
+        db.set_medicine_deleted(conn, medicine_id, _now_text(now), clean(deleted_by))
     return medicine["name"]
+
+
+def restore_medicine(conn, medicine_id: int) -> str:
+    """Bring a deleted medicine back, with its batches and log as they were. Returns its name."""
+    with db.transaction(conn):
+        medicine = db.get_medicine(conn, medicine_id)
+        if medicine is None:
+            raise ValidationError("That medicine no longer exists.")
+        if not is_deleted(medicine):
+            raise ValidationError(f"'{medicine['name']}' is not deleted.")
+        db.set_medicine_deleted(conn, medicine_id, "", "")
+    return medicine["name"]
+
+
+def deleted_medicine_rows(conn) -> list[dict]:
+    """Rows for the Deleted Medicines page: like medicine_rows(), plus when and by whom."""
+    return [_medicine_row(r) for r in db.medicine_summary(conn, deleted=True)]
 
 
 def update_batch(conn, batch_id: int, batch_no=None, expiry_date=None) -> None:
@@ -806,18 +851,20 @@ def edit_batch(conn, batch_id: int, batch_no, expiry_date, received=None,
 
 def medicine_rows(conn) -> list[dict]:
     """Rows for the Medicines table on the Stock & Batches page."""
-    rows = []
-    for r in db.medicine_summary(conn):
-        stock = int(r["received"]) - int(r["dispensed"]) - int(r["removed"])
-        rows.append({
-            "id": r["id"], "name": r["name"], "unit": r["unit"],
-            "reorder_level": int(r["reorder_level"]), "note": r["note"],
-            "received": int(r["received"]), "dispensed": int(r["dispensed"]),
-            "removed": int(r["removed"]),
-            "stock": stock, "status": stock_status(stock, int(r["reorder_level"])),
-            "nearest_expiry": r["nearest_expiry"],
-        })
-    return rows
+    return [_medicine_row(r) for r in db.medicine_summary(conn)]
+
+
+def _medicine_row(r) -> dict:
+    stock = int(r["received"]) - int(r["dispensed"]) - int(r["removed"])
+    return {
+        "id": r["id"], "name": r["name"], "unit": r["unit"],
+        "reorder_level": int(r["reorder_level"]), "note": r["note"],
+        "received": int(r["received"]), "dispensed": int(r["dispensed"]),
+        "removed": int(r["removed"]),
+        "stock": stock, "status": stock_status(stock, int(r["reorder_level"])),
+        "nearest_expiry": r["nearest_expiry"],
+        "deleted_at": r["deleted_at"], "deleted_by": r["deleted_by"],
+    }
 
 
 def batch_rows(conn, today: date | None = None) -> list[dict]:
@@ -848,9 +895,124 @@ def audit_rows(conn) -> list[dict]:
     for r in db.audit_rows(conn):
         row = dict(r)
         old, new = row["old_quantity"], row["new_quantity"]
-        row["change"] = f"{old:,} \u2192 {new:,}" if new is not None else f"{old:,} \u2192 removed"
+        if row["action"] == AUDIT_RESTORED and old == new:
+            row["change"] = f"removed \u2192 {new:,}"          # a deleted entry put back
+        else:
+            row["change"] = f"{old:,} \u2192 {new:,}" if new is not None else f"{old:,} \u2192 removed"
+        row["restored"] = (f"Undone {row['restored_at']} by {row['restored_by'] or '-'}"
+                           if row["restored_at"] else "")
         rows.append(row)
     return rows
+
+
+# --------------------------------------------------------------------------
+# Undo a change from the Audit Log
+# --------------------------------------------------------------------------
+
+def can_restore_audit(row) -> bool:
+    """Whether the Audit Log offers to undo this change (`row` from audit_rows())."""
+    return row["action"] != AUDIT_RESTORED and not row["restored_at"]
+
+
+def restore_audit(conn, audit_id: int, changed_by: str = "", expiry=None,
+                  now: datetime | None = None) -> int:
+    """
+    Undo one change recorded in the audit log:
+
+    * EDITED: the entry's quantity goes back to what it was (only if nobody changed it since).
+    * DELETED / UNDONE: the entry is put back where it was in the log, with its old id.
+      An undo of a split entry put back all its rows together. A missing batch is made
+      again (with `expiry` when the audit row is too old to know it: see ExpiryNeededError),
+      and so is a medicine that no longer exists. A deleted medicine must be restored first.
+
+    The stock of a batch may never go below zero at any point in its history. The undo
+    is recorded as a RESTORED row, and the original row is marked as undone.
+    Returns how many log entries were changed or put back.
+    """
+    changed_by = clean(changed_by)
+    with db.transaction(conn):
+        audit = db.get_audit(conn, audit_id)
+        if audit is None:
+            raise ValidationError("This change is no longer in the audit log.")
+        if audit["action"] == AUDIT_RESTORED:
+            raise ValidationError("This row records an undo. It can't be undone itself.")
+        if audit["restored_at"]:
+            raise ValidationError(
+                f"This change was already undone on {audit['restored_at']} by "
+                f"{audit['restored_by'] or '-'}.")
+        note = f"Undid the change made {audit['changed_at']} by {audit['changed_by'] or '-'}"
+
+        if audit["action"] == AUDIT_EDITED:
+            tx = db.get_transaction(conn, audit["tx_id"])
+            if tx is None:
+                raise ValidationError("This entry was deleted since. Undo that deletion first.")
+            if int(tx["quantity"]) != audit["new_quantity"]:
+                raise ValidationError(
+                    f"This entry was changed again since (it is now {int(tx['quantity']):,} "
+                    f"{tx['unit']}). Correct it in the log instead.")
+            _edit_quantity(conn, tx["id"], int(audit["old_quantity"]), changed_by, note, now,
+                           action=AUDIT_RESTORED)
+            db.mark_audit_restored(conn, audit_id, _now_text(now), changed_by)
+            return 1
+
+        rows = [audit]
+        if audit["action"] == AUDIT_UNDONE and audit["entry_group"]:
+            rows = [r for r in db.audit_siblings(conn, audit) if not r["restored_at"]]
+        for row in rows:
+            _put_back(conn, row, changed_by, note, expiry, now)
+        return len(rows)
+
+
+def _put_back(conn, audit, changed_by: str, note: str, expiry, now) -> None:
+    """Put one deleted entry back (restore_audit(), inside its transaction)."""
+    if db.transaction_exists(conn, audit["tx_id"]):
+        raise ValidationError("This entry is already in the log.")
+
+    medicine = db.get_medicine(conn, audit["medicine_id"]) if audit["medicine_id"] else None
+    if medicine is None:
+        medicine = db.find_medicine(conn, audit["medicine"])
+    if medicine is None:                       # the medicine was deleted for good (older versions)
+        db.add_unit(conn, audit["unit"])
+        medicine = db.get_medicine(conn, db.create_medicine(conn, audit["medicine"], audit["unit"], 0))
+    if is_deleted(medicine):
+        raise ValidationError(_deleted_message(medicine))
+
+    batch = db.get_batch(conn, audit["batch_id"]) if audit["batch_id"] else None
+    if batch is None or batch["medicine_id"] != medicine["id"]:
+        batch = db.find_batch(conn, medicine["id"], audit["batch_no"])
+    if batch is None:
+        if audit["expiry"]:
+            known = audit["expiry"]
+        elif expiry is not None:
+            known = to_date(expiry).isoformat()
+        else:
+            raise ExpiryNeededError(
+                f"Batch {audit['batch_no']} of {medicine['name']} no longer exists, and this "
+                f"change was recorded before MedTracker kept expiry dates in the audit log. "
+                f"Enter the batch's expiry date to put the entry back.")
+        batch = db.get_batch(conn, db.create_batch(conn, medicine["id"], audit["batch_no"], known))
+
+    db.reinsert_transaction(
+        conn, tx_id=audit["tx_id"], tx_date=audit["tx_date"], medicine_id=medicine["id"],
+        batch_id=batch["id"], tx_type=audit["tx_type"], quantity=audit["old_quantity"],
+        entry_group=audit["entry_group"] or uuid.uuid4().hex, entered_at=audit["entered_at"],
+        patient_id=audit["patient_id"], prescriber=audit["prescriber"],
+        entered_by=audit["entered_by"], reason=audit["tx_reason"])
+
+    running = 0
+    for m in db.batch_movements(conn, batch["id"]):
+        running += m["quantity"] if m["type"] == STOCK_IN else -m["quantity"]
+        if running < 0:
+            raise InsufficientStockError(
+                f"Batch {batch['batch_no']} doesn't have enough stock to put this entry back: "
+                f"the stock it used has since been dispensed or removed. Correct those entries "
+                f"first.")
+
+    tx = db.get_transaction(conn, audit["tx_id"])
+    restored_at = _now_text(now)
+    db.add_audit(conn, tx, action=AUDIT_RESTORED, changed_at=restored_at, changed_by=changed_by,
+                 new_quantity=int(tx["quantity"]), reason=note)
+    db.mark_audit_restored(conn, audit["id"], restored_at, changed_by)
 
 
 # --------------------------------------------------------------------------

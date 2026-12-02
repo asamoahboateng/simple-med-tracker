@@ -18,6 +18,12 @@ Design notes
 * User passwords are stored only as salted hashes (see auth.py).
 * Every edit, delete or undo of a log entry is recorded in `audit_log`, with a
   copy of the entry, in the same database transaction as the change itself.
+  The copy holds enough (batch expiry, entry group, removal reason) to put a
+  deleted entry back; doing so is recorded too, as a RESTORED row.
+* Medicines are never removed: deleting one sets `deleted_at` / `deleted_by`
+  (a "soft delete"). Deleted medicines, their batches and their log entries are
+  left out of every list, total, search and report (see LIVE_MEDICINE / LIVE_TX)
+  until the medicine is restored.
 * The connection runs in autocommit mode; multi-row saves are wrapped in
   `with transaction(conn):` so a failure never leaves partial data.
 """
@@ -28,7 +34,7 @@ from pathlib import Path
 
 from config import COMMON_UNITS
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 PRE_LOGIN_ENTERED_BY = "Before sign-in"
 
 TRANSACTIONS_TABLE = """
@@ -49,6 +55,46 @@ CREATE TABLE IF NOT EXISTS transactions (
 );
 """
 
+AUDIT_TABLE = """
+CREATE TABLE IF NOT EXISTS audit_log (            -- a copy of the entry, so deleted ones stay readable
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    changed_at   TEXT    NOT NULL,
+    changed_by   TEXT    NOT NULL,
+    action       TEXT    NOT NULL CHECK (action IN ('EDITED', 'DELETED', 'UNDONE', 'RESTORED')),
+    reason       TEXT    NOT NULL DEFAULT '',
+    tx_id        INTEGER NOT NULL,                  -- no foreign key: the entry may be gone
+    tx_date      TEXT    NOT NULL,
+    tx_type      TEXT    NOT NULL,
+    medicine     TEXT    NOT NULL,
+    unit         TEXT    NOT NULL,
+    batch_no     TEXT    NOT NULL,
+    old_quantity INTEGER NOT NULL,
+    new_quantity INTEGER,                           -- NULL when the entry was removed
+    patient_id   TEXT    NOT NULL DEFAULT '',
+    prescriber   TEXT    NOT NULL DEFAULT '',
+    entered_at   TEXT    NOT NULL,
+    entered_by   TEXT    NOT NULL DEFAULT '',
+    -- What it takes to put a deleted entry back ('' / NULL in rows saved before version 9):
+    medicine_id  INTEGER,
+    batch_id     INTEGER,
+    expiry       TEXT    NOT NULL DEFAULT '',       -- the batch's expiry date
+    entry_group  TEXT    NOT NULL DEFAULT '',
+    tx_reason    TEXT    NOT NULL DEFAULT '',       -- why stock was REMOVED
+    -- Set when this change was undone from the Audit Log:
+    restored_at  TEXT    NOT NULL DEFAULT '',
+    restored_by  TEXT    NOT NULL DEFAULT ''
+);
+"""
+
+# Columns copied when the audit log is rebuilt (version 8 -> 9).
+_V8_AUDIT_COLUMNS = ("id, changed_at, changed_by, action, reason, tx_id, tx_date, tx_type, "
+                     "medicine, unit, batch_no, old_quantity, new_quantity, patient_id, "
+                     "prescriber, entered_at, entered_by")
+
+# Only medicines that are not deleted (alias m), and only their transactions (no alias).
+LIVE_MEDICINE = "m.deleted_at = ''"
+LIVE_TX = "medicine_id IN (SELECT id FROM medicines WHERE deleted_at = '')"
+
 # Columns copied when the transactions table is rebuilt (version 6 -> 7).
 _V6_TRANSACTION_COLUMNS = ("id, date, medicine_id, batch_id, type, quantity, patient_id, "
                            "prescriber, balance_after, entry_group, entered_at, entered_by")
@@ -60,7 +106,9 @@ CREATE TABLE IF NOT EXISTS medicines (
     unit          TEXT    NOT NULL,
     reorder_level INTEGER NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
     note          TEXT    NOT NULL DEFAULT '',
-    created_at    TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    deleted_at    TEXT    NOT NULL DEFAULT '',      -- '' = in use; set when deleted (soft delete)
+    deleted_by    TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS batches (
@@ -94,26 +142,7 @@ CREATE TABLE IF NOT EXISTS users (
     decided_at    TEXT    NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS audit_log (            -- a copy of the entry, so deleted ones stay readable
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    changed_at   TEXT    NOT NULL,
-    changed_by   TEXT    NOT NULL,
-    action       TEXT    NOT NULL CHECK (action IN ('EDITED', 'DELETED', 'UNDONE')),
-    reason       TEXT    NOT NULL DEFAULT '',
-    tx_id        INTEGER NOT NULL,                  -- no foreign key: the entry may be gone
-    tx_date      TEXT    NOT NULL,
-    tx_type      TEXT    NOT NULL,
-    medicine     TEXT    NOT NULL,
-    unit         TEXT    NOT NULL,
-    batch_no     TEXT    NOT NULL,
-    old_quantity INTEGER NOT NULL,
-    new_quantity INTEGER,                           -- NULL when the entry was removed
-    patient_id   TEXT    NOT NULL DEFAULT '',
-    prescriber   TEXT    NOT NULL DEFAULT '',
-    entered_at   TEXT    NOT NULL,
-    entered_by   TEXT    NOT NULL DEFAULT ''
-);
-
+""" + AUDIT_TABLE + """
 CREATE INDEX IF NOT EXISTS idx_tx_medicine ON transactions(medicine_id);
 CREATE INDEX IF NOT EXISTS idx_tx_batch    ON transactions(batch_id);
 CREATE INDEX IF NOT EXISTS idx_tx_date     ON transactions(date);
@@ -177,7 +206,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if medicine_columns and "note" not in medicine_columns:
         # Version 4 had no medicine notes.
         conn.execute("ALTER TABLE medicines ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    if medicine_columns and "deleted_at" not in medicine_columns:
+        # Version 8 deleted medicines for good; now they are only marked deleted.
+        conn.execute("ALTER TABLE medicines ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE medicines ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''")
     _allow_removed_type(conn)
+    _allow_restoring_audit(conn)
     had_units = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'units'").fetchone()
     conn.executescript(SCHEMA)
@@ -214,6 +248,24 @@ def _allow_removed_type(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def _allow_restoring_audit(conn: sqlite3.Connection) -> None:
+    """
+    Version 8's audit log had no RESTORED action and kept too little to put a
+    deleted entry back. Rebuild it with the same rows (and ids) and the new columns.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'").fetchone()
+    if row is None or "'RESTORED'" in row["sql"]:
+        return
+    with transaction(conn):
+        conn.execute("DROP TABLE IF EXISTS audit_log_new")
+        conn.execute(AUDIT_TABLE.replace("IF NOT EXISTS audit_log", "audit_log_new"))
+        conn.execute(f"INSERT INTO audit_log_new ({_V8_AUDIT_COLUMNS}) "
+                     f"SELECT {_V8_AUDIT_COLUMNS} FROM audit_log")
+        conn.execute("DROP TABLE audit_log")
+        conn.execute("ALTER TABLE audit_log_new RENAME TO audit_log")
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection):
     """
@@ -239,7 +291,7 @@ def transaction(conn: sqlite3.Connection):
 # --------------------------------------------------------------------------
 
 def find_medicine(conn, name: str):
-    """Case-insensitive lookup by name. Returns a Row or None."""
+    """Case-insensitive lookup by name, deleted medicines included. Returns a Row or None."""
     return conn.execute(
         "SELECT * FROM medicines WHERE name = ?", (name.strip(),)
     ).fetchone()
@@ -277,10 +329,10 @@ def medicine_entry_count(conn, medicine_id: int) -> int:
                         (medicine_id,)).fetchone()[0]
 
 
-def delete_medicine(conn, medicine_id: int) -> None:
-    """Delete a medicine and any empty batches. Only call it when it has no transactions."""
-    conn.execute("DELETE FROM batches WHERE medicine_id = ?", (medicine_id,))
-    conn.execute("DELETE FROM medicines WHERE id = ?", (medicine_id,))
+def set_medicine_deleted(conn, medicine_id: int, deleted_at: str, deleted_by: str) -> None:
+    """Mark a medicine deleted (soft delete), or with deleted_at='' bring it back."""
+    conn.execute("UPDATE medicines SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+                 (deleted_at, deleted_by.strip(), medicine_id))
 
 
 def medicines_using_unit(conn, name: str) -> int:
@@ -289,7 +341,9 @@ def medicines_using_unit(conn, name: str) -> int:
 
 
 def list_medicines(conn):
-    return conn.execute("SELECT * FROM medicines ORDER BY name COLLATE NOCASE").fetchall()
+    """Medicines in use (deleted ones left out)."""
+    return conn.execute("SELECT * FROM medicines m WHERE " + LIVE_MEDICINE +
+                        " ORDER BY name COLLATE NOCASE").fetchall()
 
 
 def medicine_names(conn) -> list[str]:
@@ -412,8 +466,9 @@ LOG_SELECT = """
 
 
 def log_rows(conn):
-    """Every transaction, newest first."""
-    return conn.execute(LOG_SELECT + " ORDER BY t.date DESC, t.id DESC").fetchall()
+    """Every transaction of the medicines in use, newest first."""
+    return conn.execute(LOG_SELECT + " WHERE " + LIVE_MEDICINE +
+                        " ORDER BY t.date DESC, t.id DESC").fetchall()
 
 
 def medicine_log_rows(conn, medicine_id: int):
@@ -426,7 +481,7 @@ def medicine_log_rows(conn, medicine_id: int):
 def last_entry_rows(conn):
     """All rows belonging to the most recently saved entry (highest id)."""
     last = conn.execute(
-        "SELECT entry_group FROM transactions ORDER BY id DESC LIMIT 1"
+        "SELECT entry_group FROM transactions WHERE " + LIVE_TX + " ORDER BY id DESC LIMIT 1"
     ).fetchone()
     if last is None:
         return []
@@ -497,24 +552,76 @@ def delete_transaction(conn, tx_id: int, stock_change: int) -> None:
 
 
 def add_audit(conn, tx, *, action: str, changed_at: str, changed_by: str,
-              new_quantity: int | None = None, reason: str = "") -> None:
+              new_quantity: int | None = None, reason: str = "") -> int:
     """Record a change to log row `tx` (a LOG_SELECT row, read BEFORE the change)."""
-    conn.execute(
+    cur = conn.execute(
         """
         INSERT INTO audit_log
             (changed_at, changed_by, action, reason, tx_id, tx_date, tx_type, medicine, unit,
-             batch_no, old_quantity, new_quantity, patient_id, prescriber, entered_at, entered_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             batch_no, old_quantity, new_quantity, patient_id, prescriber, entered_at, entered_by,
+             medicine_id, batch_id, expiry, entry_group, tx_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (changed_at, changed_by.strip(), action, reason.strip(), tx["id"], tx["date"], tx["type"],
          tx["medicine"], tx["unit"], tx["batch_no"], int(tx["quantity"]), new_quantity,
-         tx["patient_id"], tx["prescriber"], tx["entered_at"], tx["entered_by"]),
+         tx["patient_id"], tx["prescriber"], tx["entered_at"], tx["entered_by"],
+         tx["medicine_id"], tx["batch_id"], tx["expiry"], tx["entry_group"], tx["reason"]),
     )
+    return cur.lastrowid
 
 
 def audit_rows(conn):
     """Every recorded change, newest first."""
     return conn.execute("SELECT * FROM audit_log ORDER BY id DESC").fetchall()
+
+
+def get_audit(conn, audit_id: int):
+    return conn.execute("SELECT * FROM audit_log WHERE id = ?", (audit_id,)).fetchone()
+
+
+def audit_siblings(conn, audit):
+    """The audit rows recorded by the same change as `audit` (one undo of a split entry)."""
+    return conn.execute(
+        "SELECT * FROM audit_log WHERE action = ? AND changed_at = ? AND changed_by = ? "
+        "AND entry_group = ? ORDER BY tx_id",
+        (audit["action"], audit["changed_at"], audit["changed_by"], audit["entry_group"]),
+    ).fetchall()
+
+
+def mark_audit_restored(conn, audit_id: int, restored_at: str, restored_by: str) -> None:
+    conn.execute("UPDATE audit_log SET restored_at = ?, restored_by = ? WHERE id = ?",
+                 (restored_at, restored_by.strip(), audit_id))
+
+
+def transaction_exists(conn, tx_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM transactions WHERE id = ?", (tx_id,)).fetchone() is not None
+
+
+def reinsert_transaction(conn, *, tx_id: int, tx_date: str, medicine_id: int, batch_id: int,
+                         tx_type: str, quantity: int, entry_group: str, entered_at: str,
+                         patient_id: str, prescriber: str, entered_by: str, reason: str) -> None:
+    """
+    Put a deleted row back with its old id (ids are never reused), so it sits where it was
+    in the log. Its `balance_after` follows the row before it, and every later row of the
+    same medicine is shifted by its quantity.
+    """
+    stock_change = int(quantity) if tx_type == "STOCK_IN" else -int(quantity)
+    before = conn.execute(
+        "SELECT balance_after FROM transactions WHERE medicine_id = ? AND id < ? "
+        "ORDER BY id DESC LIMIT 1", (medicine_id, tx_id)).fetchone()
+    balance = (before["balance_after"] if before else 0) + stock_change
+    conn.execute(
+        "UPDATE transactions SET balance_after = balance_after + ? WHERE medicine_id = ? AND id > ?",
+        (stock_change, medicine_id, tx_id))
+    conn.execute(
+        """
+        INSERT INTO transactions
+            (id, date, medicine_id, batch_id, type, quantity, patient_id, prescriber,
+             balance_after, entry_group, entered_at, entered_by, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (tx_id, tx_date, medicine_id, batch_id, tx_type, int(quantity), patient_id, prescriber,
+         balance, entry_group, entered_at, entered_by, reason))
 
 
 def prescribers(conn) -> list[str]:
@@ -534,8 +641,11 @@ def prescribers(conn) -> list[str]:
 # Summaries used by the Stock page, dashboard and reports
 # --------------------------------------------------------------------------
 
-def medicine_summary(conn):
-    """One row per medicine with received / dispensed / stock / nearest expiry."""
+def medicine_summary(conn, deleted: bool = False):
+    """
+    One row per medicine with received / dispensed / stock / nearest expiry:
+    the medicines in use, or with deleted=True only the deleted ones.
+    """
     return conn.execute(
         f"""
         WITH batch_left AS (
@@ -552,8 +662,10 @@ def medicine_summary(conn):
                COALESCE((SELECT SUM(quantity) FROM transactions
                          WHERE medicine_id = m.id AND type = 'REMOVED'), 0) AS removed,
                (SELECT MIN(expiry_date) FROM batch_left
-                WHERE medicine_id = m.id AND remaining > 0) AS nearest_expiry
+                WHERE medicine_id = m.id AND remaining > 0) AS nearest_expiry,
+               m.deleted_at, m.deleted_by
         FROM medicines m
+        WHERE {"m.deleted_at <> ''" if deleted else LIVE_MEDICINE}
         ORDER BY m.name COLLATE NOCASE
         """
     ).fetchall()
@@ -571,6 +683,7 @@ def batch_summary(conn):
         FROM batches b
         JOIN medicines m ON m.id = b.medicine_id
         LEFT JOIN transactions t ON t.batch_id = b.id
+        WHERE """ + LIVE_MEDICINE + """
         GROUP BY b.id
         ORDER BY b.expiry_date, m.name COLLATE NOCASE
         """
@@ -583,7 +696,7 @@ def quantity_by_medicine(conn, tx_type: str, start: str, end: str):
         """
         SELECT m.id, m.name, SUM(t.quantity) AS qty
         FROM transactions t JOIN medicines m ON m.id = t.medicine_id
-        WHERE t.type = ? AND t.date BETWEEN ? AND ?
+        WHERE t.type = ? AND t.date BETWEEN ? AND ? AND """ + LIVE_MEDICINE + """
         GROUP BY m.id
         ORDER BY qty DESC, m.name COLLATE NOCASE
         """,
@@ -595,7 +708,7 @@ def dispensed_by_day(conn, start: str, end: str):
     return conn.execute(
         """
         SELECT date, SUM(quantity) AS qty FROM transactions
-        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ?
+        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ? AND """ + LIVE_TX + """
         GROUP BY date ORDER BY date
         """,
         (start, end),
@@ -605,7 +718,7 @@ def dispensed_by_day(conn, start: str, end: str):
 def total_quantity(conn, tx_type: str, start: str, end: str) -> int:
     row = conn.execute(
         "SELECT COALESCE(SUM(quantity), 0) FROM transactions "
-        "WHERE type = ? AND date BETWEEN ? AND ?",
+        "WHERE type = ? AND date BETWEEN ? AND ? AND " + LIVE_TX,
         (tx_type, start, end),
     ).fetchone()
     return int(row[0])
@@ -615,7 +728,7 @@ def dispensing_entry_count(conn, start: str, end: str) -> int:
     """Number of dispensing entries (a split across batches counts once)."""
     row = conn.execute(
         "SELECT COUNT(DISTINCT entry_group) FROM transactions "
-        "WHERE type = 'DISPENSED' AND date BETWEEN ? AND ?",
+        "WHERE type = 'DISPENSED' AND date BETWEEN ? AND ? AND " + LIVE_TX,
         (start, end),
     ).fetchone()
     return int(row[0])
@@ -625,7 +738,7 @@ def delivery_count(conn, start: str, end: str) -> int:
     """Number of stock-in entries (deliveries) between two dates."""
     row = conn.execute(
         "SELECT COUNT(DISTINCT entry_group) FROM transactions "
-        "WHERE type = 'STOCK_IN' AND date BETWEEN ? AND ?",
+        "WHERE type = 'STOCK_IN' AND date BETWEEN ? AND ? AND " + LIVE_TX,
         (start, end),
     ).fetchone()
     return int(row[0])
@@ -638,7 +751,7 @@ def dispensing_entries_by_hour(conn, start: str, end: str) -> dict[int, int]:
         SELECT CAST(substr(entered_at, 12, 2) AS INTEGER) AS hour,
                COUNT(DISTINCT entry_group) AS entries
         FROM transactions
-        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ?
+        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ? AND """ + LIVE_TX + """
         GROUP BY hour
         """,
         (start, end),
@@ -647,7 +760,7 @@ def dispensing_entries_by_hour(conn, start: str, end: str) -> dict[int, int]:
 
 
 def first_transaction_date(conn) -> str | None:
-    return conn.execute("SELECT MIN(date) FROM transactions").fetchone()[0]
+    return conn.execute("SELECT MIN(date) FROM transactions WHERE " + LIVE_TX).fetchone()[0]
 
 
 def dispensed_by_prescriber(conn, start: str, end: str):
@@ -656,7 +769,7 @@ def dispensed_by_prescriber(conn, start: str, end: str):
         SELECT CASE WHEN prescriber = '' THEN '(not recorded)' ELSE prescriber END AS prescriber,
                SUM(quantity) AS qty, COUNT(DISTINCT entry_group) AS entries
         FROM transactions
-        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ?
+        WHERE type = 'DISPENSED' AND date BETWEEN ? AND ? AND """ + LIVE_TX + """
         GROUP BY prescriber COLLATE NOCASE
         ORDER BY qty DESC
         """,

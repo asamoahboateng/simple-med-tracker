@@ -1,15 +1,23 @@
-"""ui/audit.py - Audit Log: every edit, delete and undo of a log entry (read-only)."""
+"""
+ui/audit.py - Audit Log: every edit, delete and undo of a log entry. A change can be
+undone from here (a deleted entry put back, an edit reversed).
+"""
 
 from datetime import date
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QLabel, QLineEdit, QVBoxLayout, QWidget,
+)
 
 import exports
 import logic
+from ui import theme
 from ui.models import Column, RecordTableModel, TableProxy, make_table, use_pills
 from ui.widgets import (
-    Card, hint_label, make_button, page_header, page_layout, show_error, show_info,
+    Card, OptionalDateEdit, ask_yes_no, dialog_header, hint_label, make_button, page_header,
+    page_layout, show_error, show_info, style_dialog_buttons,
 )
 
 AUDIT_COLUMNS = [
@@ -27,13 +35,58 @@ AUDIT_COLUMNS = [
     Column("prescriber", "Prescriber"),
     Column("entered_at", "Originally entered"),
     Column("entered_by", "Entered by"),
+    Column("restored", "Undone"),
 ]
+
+ACTION_WORDS = {logic.AUDIT_EDITED: "correction", logic.AUDIT_DELETED: "deletion",
+                logic.AUDIT_UNDONE: "undo"}
+
+
+class ExpiryDialog(QDialog):
+    """Asks for a batch's expiry date when a deleted entry's batch has to be made again."""
+
+    def __init__(self, message: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Batch expiry date")
+        self.setMinimumWidth(480)
+        text = QLabel(message)
+        text.setWordWrap(True)
+        self.expiry_edit = OptionalDateEdit()
+        self.no_expiry = QCheckBox("No expiry date (equipment, devices...)")
+        self.no_expiry.toggled.connect(lambda on: self.expiry_edit.setEnabled(not on))
+        form = QFormLayout()
+        form.addRow("Expiry date:", self.expiry_edit)
+        form.addRow("", self.no_expiry)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._check)
+        buttons.rejected.connect(self.reject)
+        style_dialog_buttons(buttons)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 16)
+        layout.setSpacing(14)
+        layout.addWidget(dialog_header("Batch expiry date", "Needed to put the entry back",
+                                       "\u21B6", theme.PRIMARY))
+        layout.addWidget(text)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+
+    def value(self) -> date:
+        return logic.NO_EXPIRY if self.no_expiry.isChecked() else self.expiry_edit.value()
+
+    def _check(self):
+        if self.value() is None:
+            show_error(self, "Choose the expiry date, or tick \"No expiry date\".")
+            return
+        self.accept()
 
 
 class AuditPage(QWidget):
-    def __init__(self, conn, parent=None):
+    data_changed = Signal()
+
+    def __init__(self, conn, parent=None, user_name: str = ""):
         super().__init__(parent)
         self.conn = conn
+        self.user_name = user_name    # recorded in the audit log when a change is undone
 
         self.model = RecordTableModel(AUDIT_COLUMNS)
         self.proxy = TableProxy()
@@ -41,12 +94,14 @@ class AuditPage(QWidget):
         self.view = make_table(self.model, self.proxy)
         self.view.setEditTriggers(self.view.EditTrigger.NoEditTriggers)
         use_pills(self.view, AUDIT_COLUMNS, "action", "tx_type")
+        self.view.setAccessibleName("Changes")
 
         self.action_filter = QComboBox()
         self.action_filter.addItem("All changes", None)
         self.action_filter.addItem("Edited", logic.AUDIT_EDITED)
         self.action_filter.addItem("Deleted", logic.AUDIT_DELETED)
         self.action_filter.addItem("Undone", logic.AUDIT_UNDONE)
+        self.action_filter.addItem("Restored", logic.AUDIT_RESTORED)
         self.search = QLineEdit()
         self.search.setPlaceholderText("\U0001F50D  Search medicine, person, reason...")
         self.search.setClearButtonEnabled(True)
@@ -60,25 +115,79 @@ class AuditPage(QWidget):
         filters.addWidget(self.search, 1)
         card.body.addLayout(filters)
         card.body.addWidget(self.view, 1)
-        card.body.addWidget(self.count_label)
+        self.undo_btn = make_button("Undo this change", "outline", icon_text="\u21B6")
+        self.undo_btn.setToolTip("Put back a deleted entry, or reverse a correction")
+        self.undo_btn.setEnabled(False)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.count_label)
+        bottom.addStretch()
+        bottom.addWidget(self.undo_btn)
+        card.body.addLayout(bottom)
 
         excel_btn = make_button("Export Excel", icon_text="\U0001F4C4")
         csv_btn = make_button("Export CSV", icon_text="\U0001F4C4")
         layout = page_layout(self)
         layout.addWidget(page_header(
-            "Audit Log", "Every edit, delete and undo of a log entry, newest first",
+            "Audit Log", "Every edit, delete and undo of a log entry, newest first. "
+            "Select one and click Undo to reverse it",
             excel_btn, csv_btn))
         layout.addWidget(card, 1)
 
         self.action_filter.currentIndexChanged.connect(self._apply_filters)
         self.search.textChanged.connect(self.proxy.setFilterFixedString)
         self.search.textChanged.connect(self._apply_filters)
+        self.undo_btn.clicked.connect(self.undo_change)
+        self.view.selectionModel().currentRowChanged.connect(self._update_undo_button)
         excel_btn.clicked.connect(lambda: self.export("xlsx"))
         csv_btn.clicked.connect(lambda: self.export("csv"))
 
     def refresh(self):
         self.model.set_rows(logic.audit_rows(self.conn))
         self._apply_filters()
+        self._update_undo_button()
+
+    def _selected_row(self) -> dict | None:
+        index = self.view.currentIndex()
+        if not index.isValid():
+            return None
+        return self.model.row_dict(self.proxy.mapToSource(index).row())
+
+    def _update_undo_button(self, *_):
+        row = self._selected_row()
+        self.undo_btn.setEnabled(row is not None and logic.can_restore_audit(row))
+
+    def undo_change(self):
+        row = self._selected_row()
+        if row is None or not logic.can_restore_audit(row):
+            return
+        what = (f"{logic.TYPE_NAMES.get(row['tx_type'], row['tx_type']).lower()} of "
+                f"{row['old_quantity']:,} {row['unit']} {row['medicine']} ({row['tx_date']})")
+        if row["action"] == logic.AUDIT_EDITED:
+            question = (f"Undo this correction?\n\nThe {what} goes back from "
+                        f"{row['new_quantity']:,} to {row['old_quantity']:,} {row['unit']}.")
+        else:
+            question = f"Undo this {ACTION_WORDS[row['action']]}?\n\nThe {what} is put back in the log."
+        if not ask_yes_no(self, question, title="Undo change", yes_text="Undo", no_text="Cancel"):
+            return
+        expiry = None
+        while True:
+            try:
+                count = logic.restore_audit(self.conn, row["id"], changed_by=self.user_name,
+                                            expiry=expiry)
+                break
+            except logic.ExpiryNeededError as exc:
+                dialog = ExpiryDialog(str(exc), self)
+                if not dialog.exec():
+                    return
+                expiry = dialog.value()
+            except logic.ValidationError as exc:
+                show_error(self, str(exc))
+                return
+        done = ("The entry was corrected back." if row["action"] == logic.AUDIT_EDITED
+                else "The entry was put back in the log." if count == 1
+                else f"{count} entries were put back in the log.")
+        show_info(self, done, title="Change undone")
+        self.data_changed.emit()
 
     def _row_matches(self, row: dict) -> bool:
         action = self.action_filter.currentData()

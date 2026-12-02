@@ -71,7 +71,7 @@ class DispenseDialog(QDialog):
     def _refresh_medicine(self, *_):
         """Show the stock for the selected medicine and list usable batches."""
         name = self.medicine_combo.text()
-        med = db.find_medicine(self.conn, name) if name else None
+        med = logic.find_live_medicine(self.conn, name) if name else None
 
         self.batch_combo.clear()
         self.batch_combo.addItem(AUTOMATIC, None)

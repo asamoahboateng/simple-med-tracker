@@ -71,7 +71,7 @@ class RemoveStockDialog(QDialog):
     def _refresh_medicine(self, *_):
         """Show the medicine's stock and list every batch that still has stock."""
         name = self.medicine_combo.text()
-        med = db.find_medicine(self.conn, name) if name else None
+        med = logic.find_live_medicine(self.conn, name) if name else None
 
         self.batch_combo.blockSignals(True)
         self.batch_combo.clear()

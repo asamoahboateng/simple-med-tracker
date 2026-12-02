@@ -93,7 +93,7 @@ class AddStockDialog(QDialog):
     # --- live hints ---------------------------------------------------------
     def _current_medicine(self):
         name = self.medicine_combo.text()
-        return db.find_medicine(self.conn, name) if name else None
+        return logic.find_live_medicine(self.conn, name) if name else None
 
     def _medicine_changed(self, _text=None):
         med = self._current_medicine()

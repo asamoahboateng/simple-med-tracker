@@ -23,6 +23,7 @@ from cloud_backup import cloud_config
 from ui.cloud_backup_flow import NOT_AVAILABLE, CloudBackupController
 from ui.cloud_settings import CloudRestoreDialog
 from ui.dashboard import DashboardPage
+from ui.deleted import DeletedMedicinesPage
 from ui.dispense import DispenseDialog
 from ui.log import LogPage
 from ui.medicine import NewMedicineDialog
@@ -61,9 +62,10 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardPage(conn)
         self.search_page = SearchPage(conn, user_name=user.display_name)
         self.log_page = LogPage(conn, user_name=user.display_name)
-        self.audit_page = AuditPage(conn)
-        self.stock_page = StockPage(conn, user_name=user.display_name,
-                                    can_delete=lambda: auth.can_delete_medicines(conn, self.user))
+        self.audit_page = AuditPage(conn, user_name=user.display_name)
+        can_delete = lambda: auth.can_delete_medicines(conn, self.user)  # noqa: E731
+        self.stock_page = StockPage(conn, user_name=user.display_name, can_delete=can_delete)
+        self.deleted_page = DeletedMedicinesPage(conn, can_restore=can_delete)
         self.report_page = ReportPage(conn)
         self.pages = [
             ("Dashboard", "dashboard", self.dashboard),
@@ -71,6 +73,7 @@ class MainWindow(QMainWindow):
             ("Dispensing Log", "log", self.log_page),
             ("Audit Log", "audit", self.audit_page),
             ("Stock & Batches", "stock", self.stock_page),
+            ("Deleted Medicines", "trash", self.deleted_page),
             ("Reports", "report", self.report_page),
         ]
         self.users_page = None
@@ -110,6 +113,8 @@ class MainWindow(QMainWindow):
         self.log_page.data_changed.connect(self.data_changed)
         self.search_page.data_changed.connect(self.data_changed)
         self.stock_page.data_changed.connect(self.data_changed)
+        self.audit_page.data_changed.connect(self.data_changed)
+        self.deleted_page.data_changed.connect(self.data_changed)
         self.stock_page.new_medicine_requested.connect(self.open_new_medicine)
         self.stock_page.units_requested.connect(self.open_units)
 

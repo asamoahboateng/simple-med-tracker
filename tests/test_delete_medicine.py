@@ -1,67 +1,118 @@
-"""Deleting a medicine: only one with no stock and nothing in the log, after confirmation."""
+"""Deleting a medicine is a soft delete: it is hidden everywhere until restored."""
 
 import pytest
 
 import db
 import logic
+from tests.conftest import TODAY
 
 
 def _id(conn, name="Paracetamol"):
     return db.find_medicine(conn, name)["id"]
 
 
-def test_delete_medicine_with_no_entries(conn):
+
+def _deleted(conn, name="Paracetamol"):
+    return logic.delete_medicine(conn, _id(conn, name), deleted_by="Ama")
+
+
+def test_delete_marks_the_medicine_deleted(conn):
     logic.create_medicine(conn, "Paracetamol", "tablets")
-    assert logic.can_delete_medicine(conn, _id(conn))
-    assert logic.delete_medicine(conn, _id(conn)) == "Paracetamol"
-    assert db.find_medicine(conn, "Paracetamol") is None
+    assert _deleted(conn) == "Paracetamol"
+    med = db.find_medicine(conn, "Paracetamol")
+    assert med is not None and med["deleted_at"] and med["deleted_by"] == "Ama"
+    assert logic.find_live_medicine(conn, "Paracetamol") is None
 
 
-def test_name_can_be_used_again_after_delete(conn):
-    logic.create_medicine(conn, "Paracetamol", "tablets")
-    logic.delete_medicine(conn, _id(conn))
-    logic.create_medicine(conn, "Paracetamol", "bottles")
-    assert db.find_medicine(conn, "Paracetamol")["unit"] == "bottles"
-
-
-def test_refused_with_stock(conn, add):
+def test_medicine_with_stock_and_log_can_be_deleted(conn, add, give):
     add(qty=100)
-    assert not logic.can_delete_medicine(conn, _id(conn))
-    with pytest.raises(logic.ValidationError,
-                       match=r"'Paracetamol' can't be deleted because it has 1 entry in the log"):
-        logic.delete_medicine(conn, _id(conn))
-    assert db.find_medicine(conn, "Paracetamol") is not None
-
-
-def test_refused_when_stock_is_zero_but_log_has_entries(conn, add, give):
-    add(qty=10)
     give(qty=10)
-    assert db.medicine_stock(conn, _id(conn)) == 0
-    assert not logic.can_delete_medicine(conn, _id(conn))
-    with pytest.raises(logic.ValidationError, match="has 2 entries in the log"):
-        logic.delete_medicine(conn, _id(conn))
+    _deleted(conn)
+    [row] = logic.deleted_medicine_rows(conn)
+    assert (row["name"], row["stock"], row["deleted_by"]) == ("Paracetamol", 90, "Ama")
+    assert len(logic.medicine_log(conn, row["id"])) == 2      # its log is still there
 
 
-def test_deletable_once_its_only_entry_was_deleted(conn, add):
-    add(qty=10)
-    tx_id = logic.log_rows(conn)[0]["id"]
-    logic.delete_entry(conn, tx_id, changed_by="Admin", reason="Wrong medicine")
-    assert logic.can_delete_medicine(conn, _id(conn))
-    logic.delete_medicine(conn, _id(conn))
-    assert db.find_medicine(conn, "Paracetamol") is None
-    assert logic.audit_rows(conn)                     # the audit trail is kept
-
-
-def test_other_medicines_untouched(conn, add):
+def test_deleted_medicine_is_hidden_everywhere(conn, add, give):
+    add(qty=100)
     add(name="Ibuprofen", qty=5)
+    give(qty=10, on="2026-06-10")
+    _deleted(conn)
+    assert [m["name"] for m in logic.medicine_rows(conn)] == ["Ibuprofen"]
+    assert [b["medicine"] for b in logic.batch_rows(conn)] == ["Ibuprofen"]
+    assert [r["medicine"] for r in logic.log_rows(conn)] == ["Ibuprofen"]
+    assert [m["name"] for m in logic.search_medicines(conn, "")] == ["Ibuprofen"]
+    assert logic.search_medicines(conn, "para") == []
+    assert db.medicine_names(conn) == ["Ibuprofen"]
+    data = logic.dashboard_data(conn, TODAY)
+    assert data.medicine_count == 1 and data.dispensed_this_month == 0
+    report = logic.monthly_report(conn, 2026, 6, TODAY)
+    assert report.total_dispensed == 0 and [m["medicine"] for m in report.medicines] == ["Ibuprofen"]
+    assert logic.last_entry(conn)[0]["medicine"] == "Ibuprofen"   # undo skips it
+
+
+def test_deleted_medicine_cannot_be_used(conn, add):
+    add(qty=100)
+    _deleted(conn)
+    for action in (lambda: add(qty=5),
+                   lambda: logic.dispense(conn, "2026-06-10", "Paracetamol", 1, today=TODAY),
+                   lambda: logic.remove_stock(conn, "2026-06-10", "Paracetamol", 1, "Expired",
+                                              today=TODAY),
+                   lambda: logic.create_medicine(conn, "paracetamol", "tablets")):
+        with pytest.raises(logic.ValidationError, match="was deleted. Restore it"):
+            action()
+    assert logic.dispensable_batches(conn, "Paracetamol", TODAY) == []
+
+
+def test_rename_to_a_deleted_name_is_refused(conn):
     logic.create_medicine(conn, "Paracetamol", "tablets")
-    logic.delete_medicine(conn, _id(conn))
-    assert db.medicine_stock(conn, _id(conn, "Ibuprofen")) == 5
+    logic.create_medicine(conn, "Ibuprofen", "tablets")
+    _deleted(conn)
+    with pytest.raises(logic.ValidationError, match="A deleted medicine is already called"):
+        logic.rename_medicine(conn, _id(conn, "Ibuprofen"), "Paracetamol")
+
+
+def test_restore_brings_everything_back(conn, add, give):
+    add(qty=100)
+    give(qty=10)
+    _deleted(conn)
+    assert logic.restore_medicine(conn, _id(conn)) == "Paracetamol"
+    assert logic.deleted_medicine_rows(conn) == []
+    [row] = logic.medicine_rows(conn)
+    assert (row["stock"], row["deleted_at"]) == (90, "")
+    assert len(logic.log_rows(conn)) == 2
+    give(qty=5)                                              # usable again
+    assert db.medicine_stock(conn, _id(conn)) == 85
+
+
+def test_delete_twice_and_restore_live_are_refused(conn):
+    logic.create_medicine(conn, "Paracetamol", "tablets")
+    with pytest.raises(logic.ValidationError, match="is not deleted"):
+        logic.restore_medicine(conn, _id(conn))
+    _deleted(conn)
+    with pytest.raises(logic.ValidationError, match="already deleted"):
+        _deleted(conn)
 
 
 def test_missing_medicine(conn):
     with pytest.raises(logic.ValidationError, match="no longer exists"):
         logic.delete_medicine(conn, 999)
+    with pytest.raises(logic.ValidationError, match="no longer exists"):
+        logic.restore_medicine(conn, 999)
+
+
+def test_version_8_database_gets_soft_delete_columns(tmp_path):
+    path = tmp_path / "v8.db"
+    conn = db.connect(path)
+    logic.create_medicine(conn, "Paracetamol", "tablets")
+    conn.execute("ALTER TABLE medicines DROP COLUMN deleted_at")
+    conn.execute("ALTER TABLE medicines DROP COLUMN deleted_by")
+    conn.execute("PRAGMA user_version = 8")
+    conn.close()
+    conn = db.connect(path)
+    assert [m["name"] for m in logic.medicine_rows(conn)] == ["Paracetamol"]
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    conn.close()
 
 
 # --- the Edit Medicine pop-up ------------------------------------------------------
@@ -76,16 +127,16 @@ def dialog_for(qapp, conn, monkeypatch):
         monkeypatch.setattr(ui_medicine, "ask_yes_no",
                             lambda parent, text, **k: asked.append((text, k)) or answer)
         row = next(r for r in logic.medicine_rows(conn) if r["name"] == name)
-        return ui_medicine.EditMedicineDialog(conn, row, can_delete=lambda: True)
+        return ui_medicine.EditMedicineDialog(conn, row, can_delete=lambda: True, user_name="Ama")
     make.asked, make.infos = asked, infos
     return make
 
 
-def test_delete_button_disabled_when_medicine_has_log(dialog_for, add):
+def test_delete_button_enabled_when_medicine_has_log(dialog_for, add):
     add(qty=10)
     dialog = dialog_for("Paracetamol")
-    assert not dialog.delete_button.isEnabled()
-    assert "only be deleted when it has no stock and nothing in the log" in dialog.delete_button.toolTip()
+    assert dialog.delete_button.isEnabled()
+    assert "Deleted Medicines page" in dialog.delete_button.toolTip()
 
 
 def test_delete_asks_first_and_cancel_keeps_it(dialog_for, conn):
@@ -94,9 +145,9 @@ def test_delete_asks_first_and_cancel_keeps_it(dialog_for, conn):
     assert dialog.delete_button.isEnabled()
     dialog.delete_medicine()
     text, options = dialog_for.asked[0]
-    assert "Delete 'Paracetamol'?" in text and "cannot be undone" in text
+    assert "Delete 'Paracetamol'?" in text and "Deleted Medicines page" in text
     assert options.get("yes_text") == "Delete"
-    assert db.find_medicine(conn, "Paracetamol") is not None
+    assert logic.find_live_medicine(conn, "Paracetamol") is not None
 
 
 def test_delete_confirmed(dialog_for, conn):
@@ -104,7 +155,8 @@ def test_delete_confirmed(dialog_for, conn):
     logic.create_medicine(conn, "Paracetamol", "tablets")
     dialog = dialog_for("Paracetamol", answer=True)
     dialog.delete_medicine()
-    assert db.find_medicine(conn, "Paracetamol") is None
+    assert logic.find_live_medicine(conn, "Paracetamol") is None
+    assert db.find_medicine(conn, "Paracetamol")["deleted_by"] == "Ama"
     assert dialog_for.infos == ["'Paracetamol' was deleted."]
     assert dialog.result() == QDialog.DialogCode.Accepted
 
@@ -129,4 +181,37 @@ def test_permission_checked_again_when_deleting(dialog_for, conn, monkeypatch):
     allowed[0] = False                                   # the superadmin took it away meanwhile
     dialog.delete_medicine()
     assert errors == ["You no longer have permission to delete medicines."]
-    assert db.find_medicine(conn, "Paracetamol") is not None
+    assert logic.find_live_medicine(conn, "Paracetamol") is not None
+
+
+def test_confirmation_mentions_stock(dialog_for, add):
+    add(qty=10)
+    dialog_for("Paracetamol", answer=False).delete_medicine()
+    assert "It still has 10 tablets in stock." in dialog_for.asked[0][0]
+
+
+# --- the Deleted Medicines page ------------------------------------------------------
+
+def test_deleted_page_shows_log_and_restores(qapp, conn, add, monkeypatch):
+    from ui import deleted as ui_deleted
+    add(qty=10)
+    _deleted(conn)
+    monkeypatch.setattr(ui_deleted, "ask_yes_no", lambda *a, **k: True)
+    monkeypatch.setattr(ui_deleted, "show_info", lambda *a, **k: None)
+    page = ui_deleted.DeletedMedicinesPage(conn, can_restore=lambda: True)
+    page.refresh()
+    assert page.model.rowCount() == 1
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    assert page.log_model.rowCount() == 1 and page.restore_btn.isEnabled()
+    page.restore()
+    assert logic.find_live_medicine(conn, "Paracetamol") is not None
+
+
+def test_restore_needs_permission(qapp, conn):
+    from ui.deleted import DeletedMedicinesPage
+    logic.create_medicine(conn, "Paracetamol", "tablets")
+    _deleted(conn)
+    page = DeletedMedicinesPage(conn, can_restore=lambda: False)
+    page.refresh()
+    page.view.setCurrentIndex(page.proxy.index(0, 0))
+    assert not page.restore_btn.isEnabled()

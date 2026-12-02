@@ -67,9 +67,11 @@ class NewMedicineDialog(QDialog):
 class EditMedicineDialog(QDialog):
     """Edit a medicine's name, unit, reorder level and note."""
 
-    def __init__(self, conn, medicine: dict, parent=None, can_delete=lambda: False):
+    def __init__(self, conn, medicine: dict, parent=None, can_delete=lambda: False,
+                 user_name: str = ""):
         super().__init__(parent)
         self.conn = conn
+        self.user_name = user_name     # recorded as who deleted the medicine
         self.medicine = medicine
         self.can_delete = can_delete   # whether the signed-in user may delete medicines (asked fresh)
         self.setWindowTitle("Edit Medicine")
@@ -97,15 +99,11 @@ class EditMedicineDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
-        # Only a medicine with no stock and nothing in the log can go (e.g. added by mistake).
+        # Deleting only hides the medicine: it can be restored on the Deleted Medicines page.
         self.delete_button = make_button("Delete medicine", "danger")
         self.delete_button.clicked.connect(self.delete_medicine)
-        if logic.can_delete_medicine(conn, medicine["id"]):
-            self.delete_button.setToolTip("Delete this medicine (it has no stock and nothing in the log)")
-        else:
-            self.delete_button.setEnabled(False)
-            self.delete_button.setToolTip("A medicine can only be deleted when it has no stock and "
-                                          "nothing in the log.")
+        self.delete_button.setToolTip("Hide this medicine everywhere. It can be restored on the "
+                                      "Deleted Medicines page.")
         self.delete_button.setVisible(can_delete())   # only for those with the permission
         button_row = QHBoxLayout()                 # Delete on its own at the left, away from Save
         button_row.addWidget(self.delete_button)
@@ -136,12 +134,16 @@ class EditMedicineDialog(QDialog):
         if not self.can_delete():
             show_error(self, "You no longer have permission to delete medicines.")
             return
-        if not ask_yes_no(self, f"Delete '{name}'?\n\nIt has no stock and nothing in the log. "
-                          f"This cannot be undone.", title="Delete medicine",
-                          yes_text="Delete", no_text="Cancel"):
+        stock = int(self.medicine["stock"])
+        stock_note = (f"It still has {stock:,} {self.medicine['unit']} in stock. "
+                      if stock > 0 else "")
+        if not ask_yes_no(self, f"Delete '{name}'?\n\n{stock_note}It will be left out of stock, "
+                          f"search, the log and reports. You can restore it, with all its "
+                          f"batches and log, on the Deleted Medicines page.",
+                          title="Delete medicine", yes_text="Delete", no_text="Cancel"):
             return
         try:
-            logic.delete_medicine(self.conn, self.medicine["id"])
+            logic.delete_medicine(self.conn, self.medicine["id"], deleted_by=self.user_name)
         except logic.ValidationError as exc:
             show_error(self, str(exc))
             return
