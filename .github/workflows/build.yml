@@ -238,21 +238,58 @@ jobs:
           path: builds
           merge-multiple: true
 
+      - name: Check out code (for the tag message)
+        uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: Write the release notes
+        # What's new = the tag message (annotated tags) or else the tagged commit's message,
+        # without a first line that only repeats the title. Then download instructions for
+        # the platforms actually built.
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git -C src fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+          changes=$(git -C src tag -l --format='%(contents)' "$TAG")
+          if ! echo "$changes" | grep -q '[^[:space:]]'; then
+            changes=$(git -C src log -1 --format=%B "$TAG")
+          fi
+          changes=$(echo "$changes" | sed '1{/^MedTracker /d;}' | sed '/./,$!d')
+          {
+            echo "## What's new"
+            echo
+            echo "$changes"
+            echo
+            echo "## Download"
+            echo
+            if ls builds/MedTracker-Setup-*.exe >/dev/null 2>&1; then
+              echo '**Windows 10/11**: download `'"$(basename builds/MedTracker-Setup-*.exe)"'` and run it to install'
+              echo '(no administrator needed; if SmartScreen warns, click "More info" then "Run anyway").'
+              echo 'Installed copies update themselves, so you only need this for a new computer.'
+              echo '`MedTracker-Windows-portable.zip` is the same program without an installer (it will'
+              echo 'not update itself). `latest.json` is read by the app'"'"'s updater.'
+              echo
+            fi
+            if ls builds/MedTracker-macOS-* >/dev/null 2>&1; then
+              echo '**Mac**: `MedTracker-macOS-AppleSilicon.dmg` for Apple Silicon (M1 or newer),'
+              echo '`MedTracker-macOS-Intel.dmg` for Intel (or the `.zip` of either). Open the .dmg and'
+              echo 'drag MedTracker to Applications. The app is not notarized by Apple, so the first time:'
+              echo 'try to open it, click **Done**, then go to **System Settings -> Privacy & Security** and'
+              echo 'click **Open Anyway**. (Or run in Terminal:'
+              echo '`xattr -dr com.apple.quarantine /Applications/MedTracker.app`)'
+              echo
+            fi
+            if ls builds/MedTracker-Linux-* >/dev/null 2>&1; then
+              echo '**Linux (x86_64)**: `MedTracker-Linux-x86_64.zip` - unzip and run `MedTracker/MedTracker`.'
+              echo
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           name: MedTracker ${{ github.ref_name }}
           files: builds/*
-          body: |
-            Downloads (only the platforms built for this release are attached):
-            - **Windows 10/11**: `MedTracker-Setup-<version>.exe` - run it to install (no administrator
-              needed; if SmartScreen warns, click "More info" then "Run anyway"). Installed copies
-              update themselves. `MedTracker-Windows-portable.zip` is the same program without an
-              installer (it will not update itself). `latest.json` is read by the app's updater.
-            - **Mac with Apple Silicon (M1 or newer)**: `MedTracker-macOS-AppleSilicon.dmg` (or `.zip`)
-            - **Mac with Intel processor**: `MedTracker-macOS-Intel.dmg` (or `.zip`)
-              Open the .dmg and drag MedTracker to Applications. The app is not notarized by Apple, so
-              the first time: try to open it, click **Done**, then go to **System Settings -> Privacy &
-              Security** and click **Open Anyway**. (Or run in Terminal:
-              `xattr -dr com.apple.quarantine /Applications/MedTracker.app`)
-            - **Linux (x86_64)**: `MedTracker-Linux-x86_64.zip` - unzip and run `MedTracker/MedTracker`.
+          body_path: release-notes.md
