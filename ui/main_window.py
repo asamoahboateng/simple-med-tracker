@@ -60,10 +60,10 @@ class MainWindow(QMainWindow):
 
         # --- pages ---
         self.dashboard = DashboardPage(conn)
-        self.search_page = SearchPage(conn, user_name=user.display_name)
+        can_delete = lambda: auth.can_delete_medicines(conn, self.user)  # noqa: E731
+        self.search_page = SearchPage(conn, user_name=user.display_name, can_delete=can_delete)
         self.log_page = LogPage(conn, user_name=user.display_name)
         self.audit_page = AuditPage(conn, user_name=user.display_name)
-        can_delete = lambda: auth.can_delete_medicines(conn, self.user)  # noqa: E731
         self.stock_page = StockPage(conn, user_name=user.display_name, can_delete=can_delete)
         self.deleted_page = DeletedMedicinesPage(conn, can_restore=can_delete)
         self.report_page = ReportPage(conn)

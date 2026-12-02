@@ -130,22 +130,30 @@ class EditMedicineDialog(QDialog):
         self.accept()
 
     def delete_medicine(self):
-        name = self.medicine["name"]
-        if not self.can_delete():
-            show_error(self, "You no longer have permission to delete medicines.")
-            return
-        stock = int(self.medicine["stock"])
-        stock_note = (f"It still has {stock:,} {self.medicine['unit']} in stock. "
-                      if stock > 0 else "")
-        if not ask_to_delete(self, f"Delete '{name}'?\n\n{stock_note}It will be left out of stock, "
-                             f"search, the log and reports. You can restore it, with all its "
-                             f"batches and log, on the Deleted Medicines page.",
-                             title="Delete medicine", subtitle=name, yes_text="Delete"):
-            return
-        try:
-            logic.delete_medicine(self.conn, self.medicine["id"], deleted_by=self.user_name)
-        except logic.ValidationError as exc:
-            show_error(self, str(exc))
-            return
-        show_info(self, f"'{name}' was deleted.", title="Medicine deleted")
-        self.accept()
+        if delete_medicine_asking(self, self.conn, self.medicine, self.can_delete, self.user_name):
+            self.accept()
+
+
+def delete_medicine_asking(parent, conn, medicine: dict, can_delete, user_name: str = "") -> bool:
+    """
+    Ask in the red confirmation window, then soft-delete the medicine. Shared by the Edit
+    Medicine pop-up (Stock & Batches) and the Search page. True when it was deleted.
+    """
+    name = medicine["name"]
+    if not can_delete():
+        show_error(parent, "You no longer have permission to delete medicines.")
+        return False
+    stock = int(medicine["stock"])
+    stock_note = f"It still has {stock:,} {medicine['unit']} in stock. " if stock > 0 else ""
+    if not ask_to_delete(parent, f"Delete '{name}'?\n\n{stock_note}It will be left out of stock, "
+                         f"search, the log and reports. You can restore it, with all its "
+                         f"batches and log, on the Deleted Medicines page.",
+                         title="Delete medicine", subtitle=name, yes_text="Delete"):
+        return False
+    try:
+        logic.delete_medicine(conn, medicine["id"], deleted_by=user_name)
+    except logic.ValidationError as exc:
+        show_error(parent, str(exc))
+        return False
+    show_info(parent, f"'{name}' was deleted.", title="Medicine deleted")
+    return True

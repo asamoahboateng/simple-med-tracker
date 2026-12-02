@@ -11,6 +11,7 @@ from ui import theme
 from ui.edit_batch import EditBatchDialog
 from ui.edit_entry import DeleteEntryDialog, EditEntryDialog
 from ui.log import LOG_COLUMNS
+from ui.medicine import delete_medicine_asking
 from ui.models import STATUS_COLOURS, Column, RecordTableModel, TableProxy, int_fmt, make_table, use_pills
 from ui.stock import BATCH_COLUMNS
 from ui.widgets import (
@@ -33,9 +34,10 @@ DETAIL_BATCH_COLUMNS = [Column(c.key, c.header, c.align, c.fmt) for c in BATCH_C
 class SearchPage(QWidget):
     data_changed = Signal()
 
-    def __init__(self, conn, parent=None, user_name: str = ""):
+    def __init__(self, conn, parent=None, user_name: str = "", can_delete=lambda: False):
         super().__init__(parent)
         self.conn = conn
+        self.can_delete = can_delete  # may the signed-in user delete medicines? (asked fresh)
         self.user_name = user_name   # recorded in the audit log for edits and deletes
         self.medicine_id = None
 
@@ -126,6 +128,12 @@ class SearchPage(QWidget):
         title_row.addSpacing(10)
         title_row.addWidget(self.status_label)
         title_row.addStretch()
+        # Same soft delete as on Stock & Batches: red confirmation, restorable later.
+        self.delete_med_btn = make_button("Delete medicine", "danger")
+        self.delete_med_btn.setToolTip("Hide this medicine everywhere. It can be restored on the "
+                                       "Deleted Medicines page.")
+        self.delete_med_btn.clicked.connect(self._delete_medicine)
+        title_row.addWidget(self.delete_med_btn)
 
         self.stats = StatStrip([
             ("stock", "Current stock", theme.PRIMARY),
@@ -229,9 +237,19 @@ class SearchPage(QWidget):
         self.batch_model.set_rows(batches)
         self.log_card.title_label.setText(f"Log ({len(log):,})")
         self.batch_card.title_label.setText(f"Batches ({len(batches):,})")
+        self.delete_med_btn.setVisible(self.can_delete())   # only for those with the permission
         self.stack.setCurrentIndex(1)
 
     # --- edit ---------------------------------------------------------------
+    def _delete_medicine(self):
+        med = next((m for m in self.result_model.rows if m["id"] == self.medicine_id), None)
+        if med is None:
+            return
+        if delete_medicine_asking(self, self.conn, med, self.can_delete, self.user_name):
+            self.medicine_id = None
+            self._load_results()
+            self.data_changed.emit()
+
     def _delete_entry(self):
         index = self.log_view.currentIndex()
         if not index.isValid():

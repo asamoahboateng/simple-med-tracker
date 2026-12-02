@@ -235,3 +235,46 @@ def test_delete_confirmation_is_red_and_cancel_is_default(qapp):
     QTimer.singleShot(0, inspect)
     assert ask_to_delete(None, "Delete 'X'?", title="Delete medicine") is False
     assert seen == {"red": True, "default": True}
+
+
+# --- the Search page -------------------------------------------------------------
+
+def _search_page(conn, monkeypatch, answer=True, allowed=True):
+    from ui import medicine as ui_medicine
+    from ui.search import SearchPage
+    asked = []
+    monkeypatch.setattr(ui_medicine, "ask_to_delete",
+                        lambda parent, text, **k: asked.append((text, k)) or answer)
+    monkeypatch.setattr(ui_medicine, "show_info", lambda *a, **k: None)
+    page = SearchPage(conn, user_name="Ama", can_delete=lambda: allowed)
+    page.refresh()
+    page.result_view.setCurrentIndex(page.result_proxy.index(0, 0))
+    return page, asked
+
+
+def test_search_page_deletes_the_chosen_medicine(qapp, conn, add, monkeypatch):
+    add(qty=10)
+    page, asked = _search_page(conn, monkeypatch)
+    assert not page.delete_med_btn.isHidden()
+    changed = []
+    page.data_changed.connect(lambda: changed.append(1))
+    page._delete_medicine()
+    assert "It still has 10 tablets in stock." in asked[0][0]
+    assert asked[0][1].get("title") == "Delete medicine"
+    assert logic.find_live_medicine(conn, "Paracetamol") is None
+    assert db.find_medicine(conn, "Paracetamol")["deleted_by"] == "Ama"
+    assert page.result_model.rowCount() == 0 and page.stack.currentIndex() == 0
+    assert changed == [1]
+
+
+def test_search_page_cancel_keeps_medicine(qapp, conn, add, monkeypatch):
+    add(qty=10)
+    page, _ = _search_page(conn, monkeypatch, answer=False)
+    page._delete_medicine()
+    assert logic.find_live_medicine(conn, "Paracetamol") is not None
+
+
+def test_search_page_delete_hidden_without_permission(qapp, conn, add, monkeypatch):
+    add(qty=10)
+    page, _ = _search_page(conn, monkeypatch, allowed=False)
+    assert page.delete_med_btn.isHidden()
