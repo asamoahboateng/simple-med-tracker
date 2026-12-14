@@ -416,6 +416,96 @@ def add_stock(conn, stock_date, medicine_name, quantity, batch_no, expiry_date,
 
 
 # --------------------------------------------------------------------------
+# Set stock (stock count)
+# --------------------------------------------------------------------------
+
+STOCK_COUNT_REASON = "Stock count"
+
+
+def is_stock_count(row) -> bool:
+    """True for a log row saved by Set Stock (a counted correction, not a delivery)."""
+    return (row["reason"] or "").startswith(STOCK_COUNT_REASON)
+
+
+@dataclass
+class SetStockResult:
+    medicine_name: str
+    unit: str
+    batch_no: str
+    expiry: date
+    counted: int                      # what the user counted on the shelf
+    previous: int                     # what the batch held before
+    change: int                       # counted - previous (0 = nothing saved)
+    new_stock: int                    # the medicine's total stock afterwards
+    created_medicine: bool
+    created_batch: bool
+
+
+def set_stock(conn, count_date, medicine_name, counted, batch_no, expiry_date,
+              unit: str | None = None, reorder_level: int | None = None, note: str = "",
+              today: date | None = None, now: datetime | None = None,
+              entered_by: str = "") -> SetStockResult:
+    """
+    Record a stock count: set a batch's stock to the quantity counted on hand.
+
+    Only the difference is saved, as one log entry: a STOCK_IN when more was
+    counted than recorded, a REMOVED when less. Its reason says it was a stock
+    count and what was counted, so it can be found, edited or deleted from the
+    log (each with an audit record) to reverse it. Nothing is saved when the
+    count matches. Creates the medicine and/or batch if they are new, like
+    add_stock. expiry_date=None means the item never expires.
+    """
+    today = today or date.today()
+    count_date = to_date(count_date)
+    expiry_date = NO_EXPIRY if expiry_date is None else to_date(expiry_date)
+    if isinstance(counted, bool) or not isinstance(counted, int) or counted < 0:
+        raise ValidationError("Quantity on hand must be a whole number, 0 or more.")
+    medicine_name = require_text(medicine_name, "Medicine name")
+    batch_no = require_text(batch_no, "Batch number")
+    validate_not_future(count_date, today, "stock count")
+
+    with db.transaction(conn):
+        med = db.find_medicine(conn, medicine_name)
+        batch = db.find_batch(conn, med["id"], batch_no) if med else None
+        previous = db.batch_stock(conn, batch["id"]) if batch else 0
+        change = counted - previous
+        created_medicine = created_batch = False
+
+        if change:
+            if med is None:
+                unit = require_text(unit, "Unit (for a new medicine)")
+                level = validate_reorder_level(0 if reorder_level is None else reorder_level)
+                db.add_unit(conn, unit)
+                med = db.get_medicine(conn, db.create_medicine(conn, medicine_name, unit, level))
+                created_medicine = True
+            if batch is None:
+                batch = db.get_batch(
+                    conn, db.create_batch(conn, med["id"], batch_no, expiry_date.isoformat()))
+                created_batch = True
+            new_stock = db.medicine_stock(conn, med["id"]) + change
+            reason = f"{STOCK_COUNT_REASON}: counted {counted:,}, was {previous:,}"
+            if clean(note):
+                reason += f" - {clean(note)}"
+            db.insert_transaction(
+                conn, tx_date=count_date.isoformat(), medicine_id=med["id"], batch_id=batch["id"],
+                tx_type=STOCK_IN if change > 0 else REMOVED, quantity=abs(change),
+                balance_after=new_stock, entry_group=uuid.uuid4().hex,
+                entered_at=_now_text(now), entered_by=clean(entered_by), reason=reason,
+            )
+        else:
+            new_stock = db.medicine_stock(conn, med["id"]) if med else 0
+
+    return SetStockResult(
+        medicine_name=med["name"] if med else medicine_name,
+        unit=med["unit"] if med else clean(unit),
+        batch_no=batch["batch_no"] if batch else batch_no,
+        expiry=to_date(batch["expiry_date"]) if batch else expiry_date,
+        counted=counted, previous=previous, change=change, new_stock=new_stock,
+        created_medicine=created_medicine, created_batch=created_batch,
+    )
+
+
+# --------------------------------------------------------------------------
 # Dispense
 # --------------------------------------------------------------------------
 
@@ -889,8 +979,17 @@ def log_rows(conn) -> list[dict]:
     return [dict(r) for r in db.log_rows(conn)]
 
 
+AUDIT_STOCK_SET = "STOCK SET"        # display only: a Set Stock at Hand entry still in force
+AUDIT_REVERSED = "REVERSED"          # display only: a Set Stock at Hand entry that was reversed
+REVERSE_REASON = "Reversed stock at hand"
+
+
 def audit_rows(conn) -> list[dict]:
-    """Audit log rows for display, newest first."""
+    """
+    Audit log rows for display, newest first. Set Stock at Hand entries are
+    included (action STOCK SET, with `tx_id` so they can be reversed), and a
+    reversed one shows as REVERSED.
+    """
     rows = []
     for r in db.audit_rows(conn):
         row = dict(r)
@@ -901,8 +1000,41 @@ def audit_rows(conn) -> list[dict]:
             row["change"] = f"{old:,} \u2192 {new:,}" if new is not None else f"{old:,} \u2192 removed"
         row["restored"] = (f"Undone {row['restored_at']} by {row['restored_by'] or '-'}"
                            if row["restored_at"] else "")
+        if row["action"] == AUDIT_DELETED and row["reason"].startswith(REVERSE_REASON):
+            row["action"] = AUDIT_REVERSED
+            row["change"] = f"{old:,} reversed"
+        row["can_reverse"] = False
         rows.append(row)
+    for r in db.stock_count_rows(conn):
+        sign = "+" if r["type"] == STOCK_IN else "\u2212"
+        rows.append({
+            "changed_at": r["entered_at"], "changed_by": r["entered_by"],
+            "action": AUDIT_STOCK_SET, "medicine": r["medicine"], "tx_type": r["type"],
+            "change": f"{sign}{int(r['quantity']):,}", "unit": r["unit"], "reason": r["reason"],
+            "tx_date": r["date"], "batch_no": r["batch_no"], "patient_id": "", "prescriber": "",
+            "entered_at": r["entered_at"], "entered_by": r["entered_by"],
+            "tx_id": r["id"], "can_reverse": True,
+            "id": None, "old_quantity": int(r["quantity"]), "new_quantity": int(r["quantity"]),
+            "restored_at": "", "restored_by": "", "restored": "",
+        })
+    rows.sort(key=lambda row: row["changed_at"], reverse=True)
     return rows
+
+
+def reverse_stock_count(conn, tx_id: int, changed_by: str = "",
+                        now: datetime | None = None) -> int:
+    """
+    Undo a Set Stock at Hand entry: the stock goes back to what it was before
+    the count. The entry is deleted and kept in the audit log as REVERSED.
+    Returns the medicine's new stock.
+    """
+    tx = db.get_transaction(conn, tx_id)
+    if tx is None:
+        raise ValidationError("This stock at hand entry no longer exists (already reversed?).")
+    if not is_stock_count(tx):
+        raise ValidationError("Only a Set Stock at Hand entry can be reversed here.")
+    return delete_entry(conn, tx_id, changed_by=changed_by,
+                        reason=f"{REVERSE_REASON} ({tx['reason']})", now=now)
 
 
 # --------------------------------------------------------------------------
@@ -911,7 +1043,7 @@ def audit_rows(conn) -> list[dict]:
 
 def can_restore_audit(row) -> bool:
     """Whether the Audit Log offers to undo this change (`row` from audit_rows())."""
-    return row["action"] != AUDIT_RESTORED and not row["restored_at"]
+    return row["action"] not in (AUDIT_RESTORED, AUDIT_STOCK_SET) and not row["restored_at"]
 
 
 def restore_audit(conn, audit_id: int, changed_by: str = "", expiry=None,

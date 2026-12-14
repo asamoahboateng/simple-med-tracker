@@ -65,6 +65,7 @@ class StockPage(QWidget):
     data_changed = Signal()
     new_medicine_requested = Signal()
     units_requested = Signal()
+    set_stock_requested = Signal()
 
     def __init__(self, conn, parent=None, user_name: str = "", can_delete=lambda: False):
         super().__init__(parent)
@@ -129,10 +130,13 @@ class StockPage(QWidget):
         units_btn = make_button("Units", "outline")
         units_btn.setToolTip("Add or remove the units offered when adding a medicine")
         units_btn.clicked.connect(self.units_requested.emit)
+        set_btn = make_button("Set stock at hand", "outline", icon_text="=")
+        set_btn.setToolTip("Enter the quantity counted on hand for a batch (stock count)")
+        set_btn.clicked.connect(self.set_stock_requested.emit)
         layout = page_layout(self)
         layout.addWidget(page_header(
             "Stock & Batches", "Stock levels are calculated from the log (received \u2212 dispensed \u2212 removed)",
-            units_btn, new_btn))
+            units_btn, set_btn, new_btn))
         layout.addWidget(splitter, 1)
 
         # Keyboard: Tab goes search -> medicines -> batch filters -> batch search -> batches.

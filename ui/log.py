@@ -27,7 +27,7 @@ LOG_COLUMNS = [
     Column("expiry", "Expiry", fmt=logic.expiry_label),
     Column("patient_id", "Patient ID"),
     Column("prescriber", "Prescriber"),
-    Column("reason", "Reason removed"),
+    Column("reason", "Reason"),
     Column("balance_after", "Balance After", "right", int_fmt),
     Column("entered_at", "Entered At"),
     Column("entered_by", "Entered By"),
@@ -202,7 +202,7 @@ class LogPage(QWidget):
             f"batch {r['batch_no']}" for r in rows)
         extra = (f"\nPatient: {first['patient_id'] or '-'}   Prescriber: {first['prescriber'] or '-'}"
                  if first["type"] == logic.DISPENSED
-                 else f"\nReason: {first['reason']}" if first["type"] == logic.REMOVED else "")
+                 else f"\nReason: {first['reason']}" if first["reason"] else "")
         if not ask_to_delete(
                 self,
                 f"The most recent entry (saved {first['entered_at']}, dated {first['date']}):\n\n"

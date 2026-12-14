@@ -22,8 +22,8 @@ def entry_details(row: dict) -> QFormLayout:
     if row["type"] == logic.DISPENSED:
         form.addRow("Patient ID:", QLabel(row["patient_id"] or "-"))
         form.addRow("Prescriber:", QLabel(row["prescriber"] or "-"))
-    if row["type"] == logic.REMOVED:
-        form.addRow("Reason removed:", QLabel(row["reason"] or "-"))
+    if row["type"] == logic.REMOVED or row["reason"]:
+        form.addRow("Reason:", QLabel(row["reason"] or "-"))
     form.addRow("Entered:", QLabel(f"{row['entered_at']} by {row['entered_by'] or '-'}"))
     form.addRow("Recorded quantity:", QLabel(f"{int(row['quantity']):,} {row['unit']}"))
     return form

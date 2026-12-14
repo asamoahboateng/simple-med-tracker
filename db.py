@@ -506,7 +506,8 @@ def get_transaction(conn, tx_id: int):
 def batch_deliveries(conn, batch_id: int):
     """The STOCK_IN rows of one batch, oldest first."""
     return conn.execute(
-        LOG_SELECT + " WHERE t.batch_id = ? AND t.type = 'STOCK_IN' ORDER BY t.id", (batch_id,)
+        LOG_SELECT + " WHERE t.batch_id = ? AND t.type = 'STOCK_IN'"
+        " AND t.reason NOT LIKE 'Stock count%' ORDER BY t.id", (batch_id,)
     ).fetchall()
 
 
@@ -568,6 +569,13 @@ def add_audit(conn, tx, *, action: str, changed_at: str, changed_by: str,
          tx["medicine_id"], tx["batch_id"], tx["expiry"], tx["entry_group"], tx["reason"]),
     )
     return cur.lastrowid
+
+
+def stock_count_rows(conn):
+    """Every Set Stock at Hand entry still in the log, newest first."""
+    return conn.execute(
+        LOG_SELECT + " WHERE t.reason LIKE 'Stock count%' AND " + LIVE_MEDICINE +
+        " ORDER BY t.id DESC").fetchall()
 
 
 def audit_rows(conn):
@@ -679,7 +687,8 @@ def batch_summary(conn):
                COALESCE(SUM(CASE WHEN t.type = 'STOCK_IN'  THEN t.quantity END), 0) AS received,
                COALESCE(SUM(CASE WHEN t.type = 'DISPENSED' THEN t.quantity END), 0) AS dispensed,
                COALESCE(SUM(CASE WHEN t.type = 'REMOVED'   THEN t.quantity END), 0) AS removed,
-               COUNT(CASE WHEN t.type = 'STOCK_IN' THEN 1 END) AS deliveries
+               COUNT(CASE WHEN t.type = 'STOCK_IN' AND t.reason NOT LIKE 'Stock count%' THEN 1 END)
+                   AS deliveries
         FROM batches b
         JOIN medicines m ON m.id = b.medicine_id
         LEFT JOIN transactions t ON t.batch_id = b.id
@@ -738,7 +747,8 @@ def delivery_count(conn, start: str, end: str) -> int:
     """Number of stock-in entries (deliveries) between two dates."""
     row = conn.execute(
         "SELECT COUNT(DISTINCT entry_group) FROM transactions "
-        "WHERE type = 'STOCK_IN' AND date BETWEEN ? AND ? AND " + LIVE_TX,
+        "WHERE type = 'STOCK_IN' AND reason NOT LIKE 'Stock count%' AND date BETWEEN ? AND ? AND "
+        + LIVE_TX,
         (start, end),
     ).fetchone()
     return int(row[0])

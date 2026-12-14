@@ -22,11 +22,19 @@ MAX_QTY = 10_000_000
 
 
 class AddStockDialog(QDialog):
+    # Overridden by SetStockDialog (ui/set_stock.py), which shares this form.
+    TITLE = "Add Stock"
+    SUBTITLE = "Record a delivery of medicine received"
+    ICON = "+"
+    DATE_LABEL = "Date received:"
+    QTY_LABEL = "Quantity:"
+    QTY_MIN = 1
+
     def __init__(self, conn, parent=None, entered_by: str = ""):
         super().__init__(parent)
         self.conn = conn
         self.entered_by = entered_by
-        self.setWindowTitle("Add Stock")
+        self.setWindowTitle(self.TITLE)
         self.setMinimumWidth(560)
 
         self.date_edit = make_date_edit(max_today=True)
@@ -35,7 +43,7 @@ class AddStockDialog(QDialog):
         self.medicine_combo.set_items(db.medicine_names(conn), keep_text=False)
 
         self.qty_spin = QSpinBox()
-        self.qty_spin.setRange(1, MAX_QTY)
+        self.qty_spin.setRange(self.QTY_MIN, MAX_QTY)
         self.qty_spin.setGroupSeparatorShown(True)
         self.unit_label = QLabel("")
 
@@ -61,10 +69,10 @@ class AddStockDialog(QDialog):
         new_form.addRow("Reorder level:", self.reorder_spin)
 
         self.form = form = QFormLayout()
-        form.addRow("Date received:", self.date_edit)
+        form.addRow(self.DATE_LABEL, self.date_edit)
         form.addRow("Medicine:", self.medicine_combo)
         form.addRow("", self.new_box)
-        form.addRow("Quantity:", self.qty_spin)
+        form.addRow(self.QTY_LABEL, self.qty_spin)
         form.addRow("", self.unit_label)
         form.addRow("Batch number:", self.batch_edit)
         form.addRow("", self.batch_hint)
@@ -79,8 +87,7 @@ class AddStockDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 16)
         layout.setSpacing(14)
-        layout.addWidget(dialog_header("Add Stock", "Record a delivery of medicine received", "+",
-                                       theme.PRIMARY))
+        layout.addWidget(dialog_header(self.TITLE, self.SUBTITLE, self.ICON, theme.PRIMARY))
         layout.addLayout(form)
         form.setRowVisible(self.new_box, False)
         form.setRowVisible(self.unit_label, False)

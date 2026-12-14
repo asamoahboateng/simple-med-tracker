@@ -1,6 +1,7 @@
 """
-ui/audit.py - Audit Log: every edit, delete and undo of a log entry. A change can be
-undone from here (a deleted entry put back, an edit reversed).
+ui/audit.py - Audit Log: every edit, delete and undo of a log entry, and every Set Stock
+at Hand entry. A change can be undone from here (a deleted entry put back, an edit
+reversed), and a stock at hand entry reversed.
 """
 
 from datetime import date
@@ -39,7 +40,7 @@ AUDIT_COLUMNS = [
 ]
 
 ACTION_WORDS = {logic.AUDIT_EDITED: "correction", logic.AUDIT_DELETED: "deletion",
-                logic.AUDIT_UNDONE: "undo"}
+                logic.AUDIT_UNDONE: "undo", logic.AUDIT_REVERSED: "stock at hand reversal"}
 
 
 class ExpiryDialog(QDialog):
@@ -102,6 +103,8 @@ class AuditPage(QWidget):
         self.action_filter.addItem("Deleted", logic.AUDIT_DELETED)
         self.action_filter.addItem("Undone", logic.AUDIT_UNDONE)
         self.action_filter.addItem("Restored", logic.AUDIT_RESTORED)
+        self.action_filter.addItem("Stock at hand set", logic.AUDIT_STOCK_SET)
+        self.action_filter.addItem("Stock at hand reversed", logic.AUDIT_REVERSED)
         self.search = QLineEdit()
         self.search.setPlaceholderText("\U0001F50D  Search medicine, person, reason...")
         self.search.setClearButtonEnabled(True)
@@ -126,11 +129,14 @@ class AuditPage(QWidget):
 
         excel_btn = make_button("Export Excel", icon_text="\U0001F4C4")
         csv_btn = make_button("Export CSV", icon_text="\U0001F4C4")
+        self.reverse_btn = make_button("Reverse stock at hand", "danger", icon_text="\u21B6")
+        self.reverse_btn.setToolTip("Select a STOCK SET row to put the stock back to what it was")
+        self.reverse_btn.setEnabled(False)
         layout = page_layout(self)
         layout.addWidget(page_header(
-            "Audit Log", "Every edit, delete and undo of a log entry, newest first. "
-            "Select one and click Undo to reverse it",
-            excel_btn, csv_btn))
+            "Audit Log", "Every edit, delete, undo and stock at hand entry, newest first. "
+            "Select one and click Undo or Reverse",
+            self.reverse_btn, excel_btn, csv_btn))
         layout.addWidget(card, 1)
 
         self.action_filter.currentIndexChanged.connect(self._apply_filters)
@@ -140,6 +146,7 @@ class AuditPage(QWidget):
         self.view.selectionModel().currentRowChanged.connect(self._update_undo_button)
         excel_btn.clicked.connect(lambda: self.export("xlsx"))
         csv_btn.clicked.connect(lambda: self.export("csv"))
+        self.reverse_btn.clicked.connect(self.reverse_selected)
 
     def refresh(self):
         self.model.set_rows(logic.audit_rows(self.conn))
@@ -155,6 +162,7 @@ class AuditPage(QWidget):
     def _update_undo_button(self, *_):
         row = self._selected_row()
         self.undo_btn.setEnabled(row is not None and logic.can_restore_audit(row))
+        self.reverse_btn.setEnabled(bool(row and row.get("can_reverse")))
 
     def undo_change(self):
         row = self._selected_row()
@@ -187,6 +195,28 @@ class AuditPage(QWidget):
                 else "The entry was put back in the log." if count == 1
                 else f"{count} entries were put back in the log.")
         show_info(self, done, title="Change undone")
+        self.data_changed.emit()
+
+    def reverse_selected(self):
+        row = self._selected_row()
+        if not row or not row.get("can_reverse"):
+            return
+        if not ask_yes_no(
+                self,
+                f"Reverse this stock at hand entry?\n\n"
+                f"{row['medicine']}, batch {row['batch_no']} (dated {row['tx_date']})\n"
+                f"{row['reason']}\nChange: {row['change']} {row['unit']}, "
+                f"entered {row['entered_at']} by {row['entered_by'] or '-'}\n\n"
+                f"The stock goes back to what it was before. This is recorded here as REVERSED.",
+                title="Reverse stock at hand", yes_text="Reverse", no_text="Cancel"):
+            return
+        try:
+            stock = logic.reverse_stock_count(self.conn, row["tx_id"], changed_by=self.user_name)
+        except logic.ValidationError as exc:
+            show_error(self, str(exc), title="Cannot reverse")
+            return
+        show_info(self, f"Reversed. {row['medicine']} stock is now {stock:,} {row['unit']}.",
+                  title="Reversed")
         self.data_changed.emit()
 
     def _row_matches(self, row: dict) -> bool:
