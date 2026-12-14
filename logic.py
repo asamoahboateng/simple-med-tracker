@@ -1043,7 +1043,7 @@ def reverse_stock_count(conn, tx_id: int, changed_by: str = "",
 
 def can_restore_audit(row) -> bool:
     """Whether the Audit Log offers to undo this change (`row` from audit_rows())."""
-    return row["action"] not in (AUDIT_RESTORED, AUDIT_STOCK_SET) and not row["restored_at"]
+    return row["action"] != AUDIT_RESTORED and not row["restored_at"]
 
 
 def restore_audit(conn, audit_id: int, changed_by: str = "", expiry=None,

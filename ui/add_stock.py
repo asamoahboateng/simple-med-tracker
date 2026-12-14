@@ -87,7 +87,7 @@ class AddStockDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 16)
         layout.setSpacing(14)
-        layout.addWidget(dialog_header(self.TITLE, self.SUBTITLE, self.ICON, theme.PRIMARY))
+        layout.addWidget(dialog_header(self.TITLE, self.SUBTITLE, self.ICON, self.accent()))
         layout.addLayout(form)
         form.setRowVisible(self.new_box, False)
         form.setRowVisible(self.unit_label, False)
@@ -96,6 +96,10 @@ class AddStockDialog(QDialog):
 
         self.medicine_combo.editTextChanged.connect(self._medicine_changed)
         self.batch_edit.textChanged.connect(self._batch_changed)
+
+    def accent(self) -> str:
+        """Colour of the header strip (read at open time: the theme preset can change)."""
+        return theme.PRIMARY
 
     # --- live hints ---------------------------------------------------------
     def _current_medicine(self):

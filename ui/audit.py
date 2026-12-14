@@ -119,7 +119,7 @@ class AuditPage(QWidget):
         card.body.addLayout(filters)
         card.body.addWidget(self.view, 1)
         self.undo_btn = make_button("Undo this change", "outline", icon_text="\u21B6")
-        self.undo_btn.setToolTip("Put back a deleted entry, or reverse a correction")
+        self.undo_btn.setToolTip("Put back a deleted entry, reverse a correction, or undo a stock at hand entry")
         self.undo_btn.setEnabled(False)
         bottom = QHBoxLayout()
         bottom.addWidget(self.count_label)
@@ -129,14 +129,11 @@ class AuditPage(QWidget):
 
         excel_btn = make_button("Export Excel", icon_text="\U0001F4C4")
         csv_btn = make_button("Export CSV", icon_text="\U0001F4C4")
-        self.reverse_btn = make_button("Reverse stock at hand", "danger", icon_text="\u21B6")
-        self.reverse_btn.setToolTip("Select a STOCK SET row to put the stock back to what it was")
-        self.reverse_btn.setEnabled(False)
         layout = page_layout(self)
         layout.addWidget(page_header(
             "Audit Log", "Every edit, delete, undo and stock at hand entry, newest first. "
-            "Select one and click Undo or Reverse",
-            self.reverse_btn, excel_btn, csv_btn))
+            "Select one and click Undo to reverse it",
+            excel_btn, csv_btn))
         layout.addWidget(card, 1)
 
         self.action_filter.currentIndexChanged.connect(self._apply_filters)
@@ -146,7 +143,6 @@ class AuditPage(QWidget):
         self.view.selectionModel().currentRowChanged.connect(self._update_undo_button)
         excel_btn.clicked.connect(lambda: self.export("xlsx"))
         csv_btn.clicked.connect(lambda: self.export("csv"))
-        self.reverse_btn.clicked.connect(self.reverse_selected)
 
     def refresh(self):
         self.model.set_rows(logic.audit_rows(self.conn))
@@ -162,11 +158,13 @@ class AuditPage(QWidget):
     def _update_undo_button(self, *_):
         row = self._selected_row()
         self.undo_btn.setEnabled(row is not None and logic.can_restore_audit(row))
-        self.reverse_btn.setEnabled(bool(row and row.get("can_reverse")))
 
     def undo_change(self):
         row = self._selected_row()
         if row is None or not logic.can_restore_audit(row):
+            return
+        if row.get("can_reverse"):
+            self._reverse_stock_at_hand(row)
             return
         what = (f"{logic.TYPE_NAMES.get(row['tx_type'], row['tx_type']).lower()} of "
                 f"{row['old_quantity']:,} {row['unit']} {row['medicine']} ({row['tx_date']})")
@@ -197,10 +195,8 @@ class AuditPage(QWidget):
         show_info(self, done, title="Change undone")
         self.data_changed.emit()
 
-    def reverse_selected(self):
-        row = self._selected_row()
-        if not row or not row.get("can_reverse"):
-            return
+    def _reverse_stock_at_hand(self, row: dict):
+        """Undo of a STOCK SET row: the batch's stock goes back to what it was before the count."""
         if not ask_yes_no(
                 self,
                 f"Reverse this stock at hand entry?\n\n"
@@ -208,12 +204,12 @@ class AuditPage(QWidget):
                 f"{row['reason']}\nChange: {row['change']} {row['unit']}, "
                 f"entered {row['entered_at']} by {row['entered_by'] or '-'}\n\n"
                 f"The stock goes back to what it was before. This is recorded here as REVERSED.",
-                title="Reverse stock at hand", yes_text="Reverse", no_text="Cancel"):
+                title="Undo stock at hand", yes_text="Undo", no_text="Cancel"):
             return
         try:
             stock = logic.reverse_stock_count(self.conn, row["tx_id"], changed_by=self.user_name)
         except logic.ValidationError as exc:
-            show_error(self, str(exc), title="Cannot reverse")
+            show_error(self, str(exc), title="Cannot undo")
             return
         show_info(self, f"Reversed. {row['medicine']} stock is now {stock:,} {row['unit']}.",
                   title="Reversed")

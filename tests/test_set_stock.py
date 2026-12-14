@@ -115,7 +115,7 @@ def test_a_reversal_can_be_undone_from_the_audit_log(conn, add):
     add(qty=100)
     count(conn, 90)
     [row] = [r for r in logic.audit_rows(conn) if r["can_reverse"]]
-    assert not logic.can_restore_audit(row)          # a live count is reversed, not "undone"
+    assert logic.can_restore_audit(row)              # Undo this change reverses it
     logic.reverse_stock_count(conn, row["tx_id"], changed_by="Kofi")
     [reversed_row] = logic.audit_rows(conn)
     assert logic.can_restore_audit(reversed_row)

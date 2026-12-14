@@ -2,10 +2,14 @@
 
 from datetime import date
 
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout,
+)
 
 import db
 import logic
+from ui import theme
 from ui.add_stock import AddStockDialog
 from ui.widgets import ask_yes_no, show_error, show_info, to_py_date
 
@@ -18,7 +22,7 @@ class SetStockDialog(AddStockDialog):
     """
     TITLE = "Set Stock at Hand"
     SUBTITLE = "Enter the quantity counted on hand for a batch"
-    ICON = "="
+    ICON = "\u2713"
     DATE_LABEL = "Date counted:"
     QTY_LABEL = "Quantity on hand:"
     QTY_MIN = 0
@@ -30,6 +34,73 @@ class SetStockDialog(AddStockDialog):
         self.note_edit.setPlaceholderText("Optional, e.g. Monthly stock take")
         self.note_edit.setMaxLength(150)
         self.form.addRow("Note:", self.note_edit)
+
+        # On record -> Counted -> Difference, updated as the user types.
+        self.compare = QFrame()
+        self.compare.setObjectName("countCompare")
+        self.compare.setStyleSheet(
+            f"QFrame#countCompare {{ background: {theme.tint(theme.BLUE, 0.06)};"
+            f" border: 1.5px dashed {theme.tint(theme.BLUE, 0.45)}; border-radius: 12px; }}"
+            f" QLabel {{ background: transparent; border: none; }}")
+        row = QHBoxLayout(self.compare)
+        row.setContentsMargins(10, 10, 10, 10)
+        self.record_value = self._tile(row, "On record")
+        row.addWidget(self._arrow())
+        self.counted_value = self._tile(row, "Counted")
+        row.addWidget(self._arrow())
+        self.diff_value = self._tile(row, "Difference")
+        layout = self.layout()
+        layout.insertWidget(layout.count() - 1, self.compare)
+
+        save = self.findChild(QDialogButtonBox).button(QDialogButtonBox.Save)
+        save.setText("Set stock")
+        save.setStyleSheet(f"QPushButton {{ background: {theme.BLUE}; color: white; border: none; }}"
+                           f" QPushButton:hover {{ background: {theme.BLUE_HOVER}; }}")
+        self.qty_spin.valueChanged.connect(self._update_compare)
+        self.medicine_combo.editTextChanged.connect(self._update_compare)
+        self.batch_edit.textChanged.connect(self._update_compare)
+        self._update_compare()
+
+    def accent(self) -> str:
+        return theme.BLUE
+
+    @staticmethod
+    def _tile(row: QHBoxLayout, caption: str) -> QLabel:
+        box = QVBoxLayout()
+        box.setSpacing(2)
+        cap = QLabel(caption.upper())
+        cap.setAlignment(Qt.AlignCenter)
+        cap.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: {theme.px(11)}px;"
+                          f" font-weight: 700; letter-spacing: 1px;")
+        value = QLabel("-")
+        value.setAlignment(Qt.AlignCenter)
+        box.addWidget(cap)
+        box.addWidget(value)
+        row.addLayout(box, 1)
+        return value
+
+    @staticmethod
+    def _arrow() -> QLabel:
+        arrow = QLabel("\u2192")
+        arrow.setStyleSheet(f"color: {theme.TEXT_MUTED}; font-size: {theme.px(18)}px;")
+        return arrow
+
+    def _update_compare(self, *_):
+        med, batch = self._batch_on_record()
+        on_record = db.batch_stock(self.conn, batch["id"]) if batch else 0
+        counted = self.qty_spin.value()
+        change = counted - on_record
+        unit = med["unit"] if med else ""
+        big = f"font-size: {theme.px(22)}px; font-weight: 700;"
+        self.record_value.setText(f"{on_record:,}" if batch else "new" if self.batch_edit.text().strip()
+                                  else "-")
+        self.record_value.setStyleSheet(f"{big} color: {theme.TEXT};")
+        self.counted_value.setText(f"{counted:,}")
+        self.counted_value.setStyleSheet(f"{big} color: {theme.BLUE};")
+        colour = theme.GREEN if change > 0 else theme.RED if change < 0 else theme.TEXT_MUTED
+        sign = "+" if change > 0 else "\u2212" if change < 0 else ""
+        self.diff_value.setText(f"{sign}{abs(change):,} {unit}".strip() if change else "no change")
+        self.diff_value.setStyleSheet(f"{big} color: {colour};")
 
     def _batch_on_record(self):
         med = self._current_medicine()
