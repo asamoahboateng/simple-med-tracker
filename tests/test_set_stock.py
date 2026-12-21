@@ -11,9 +11,8 @@ def _stock(conn, name="Paracetamol"):
     return db.medicine_stock(conn, db.find_medicine(conn, name)["id"])
 
 
-def count(conn, qty, batch="B001", expiry="2027-01-31", on="2026-06-12", name="Paracetamol",
-          **kw):
-    return logic.set_stock(conn, on, name, qty, batch, expiry, today=TODAY, entered_by="Ama", **kw)
+def count(conn, qty, batch="B001", on="2026-06-12", name="Paracetamol", **kw):
+    return logic.set_stock(conn, on, name, qty, batch, today=TODAY, entered_by="Ama", **kw)
 
 
 def _last(conn):
@@ -58,12 +57,25 @@ def test_count_only_touches_the_chosen_batch(conn, add):
     assert remaining == {"A": 0, "B": 50}
 
 
-def test_count_of_new_medicine_and_batch(conn):
-    with pytest.raises(logic.ValidationError, match="Unit"):
+def test_count_never_creates_a_medicine_or_batch(conn, add):
+    add(qty=100)
+    with pytest.raises(logic.ValidationError, match="no batch 'NEW1'"):
+        count(conn, 30, batch="NEW1")
+    with pytest.raises(logic.ValidationError, match="not in the medicine list"):
         count(conn, 30, name="Amoxicillin")
-    result = count(conn, 30, name="Amoxicillin", unit="capsules", reorder_level=5)
-    assert result.created_medicine and result.created_batch
-    assert _stock(conn, "Amoxicillin") == 30
+    assert [b["batch_no"] for b in logic.batch_rows(conn)] == ["B001"]
+    assert db.find_medicine(conn, "Amoxicillin") is None
+
+
+def test_countable_batches_include_empty_and_expired_ones(conn, add):
+    add(qty=10, batch="EMPTY", expiry="2026-12-31")
+    add(qty=20, batch="LATE", expiry="2028-01-31")
+    add(qty=30, batch="EXPIRED", expiry="2026-06-05")
+    add(qty=5, batch="OTHER", name="Ibuprofen")
+    count(conn, 0, batch="EMPTY")
+    assert [(b.batch_no, b.remaining) for b in logic.countable_batches(conn, "paracetamol")] == [
+        ("EXPIRED", 30), ("LATE", 20), ("EMPTY", 0)]
+    assert logic.countable_batches(conn, "Unknown") == []
 
 
 def test_count_checks(conn, add):
@@ -121,3 +133,68 @@ def test_a_reversal_can_be_undone_from_the_audit_log(conn, add):
     assert logic.can_restore_audit(reversed_row)
     logic.restore_audit(conn, reversed_row["id"], changed_by="Kofi")
     assert _stock(conn) == 90
+
+
+# --- the dialog -------------------------------------------------------------
+
+@pytest.fixture
+def dialog(conn, isolated_settings, monkeypatch):
+    from ui import set_stock
+
+    shown = []
+    monkeypatch.setattr(set_stock, "show_error", lambda _p, text, **kw: shown.append(text))
+    monkeypatch.setattr(set_stock, "show_info", lambda _p, text, **kw: shown.append(text))
+    monkeypatch.setattr(set_stock, "ask_yes_no", lambda *a, **kw: True)
+
+    def _open(medicine="Paracetamol"):
+        window = set_stock.SetStockDialog(conn, entered_by="Ama")
+        window.medicine_combo.setEditText(medicine)
+        window.shown = shown
+        return window
+    return _open
+
+
+def test_dialog_lists_up_to_four_batches_as_radio_buttons(conn, add, dialog):
+    for n in range(4):
+        add(qty=10 + n, batch=f"B{n}")
+    window = dialog()
+    buttons = window.radio_group.buttons()
+    assert len(buttons) == 4 and "B0" in buttons[0].text() and "10 tablets" in buttons[0].text()
+    assert not window.batch_radios.isHidden() and window.batch_combo.isHidden()
+
+    window.save()                                     # nothing chosen yet
+    assert window.shown == ["Choose the batch that was counted."]
+    buttons[2].setChecked(True)
+    assert window.record_value.text() == "12"
+    window.qty_spin.setValue(7)
+    window.save()
+    assert {b["batch_no"]: b["remaining"] for b in logic.batch_rows(conn)} == {
+        "B0": 10, "B1": 11, "B2": 7, "B3": 13}
+
+
+def test_dialog_lists_five_batches_in_a_dropdown(conn, add, dialog):
+    for n in range(5):
+        add(qty=10 + n, batch=f"B{n}")
+    window = dialog()
+    assert window.batch_combo.count() == 5 and window.batch_combo.currentIndex() == -1
+    assert window.batch_radios.isHidden() and not window.batch_combo.isHidden()
+    window.batch_combo.setCurrentIndex(4)
+    window.qty_spin.setValue(20)
+    window.save()
+    assert db.batch_stock(conn, window.batches[4].batch_id) == 20
+
+
+def test_dialog_batches_follow_the_medicine(conn, add, dialog):
+    for n in range(5):
+        add(batch=f"B{n}")
+    add(qty=8, batch="IBU", name="Ibuprofen")
+    logic.create_medicine(conn, "Aspirin", "tablets")
+    window = dialog()
+    window.medicine_combo.setEditText("Ibuprofen")
+    [only] = window.radio_group.buttons()             # a single batch is already chosen
+    assert only.isChecked() and window.record_value.text() == "8"
+    assert window.batch_combo.isHidden()
+    for name, message in (("Aspirin", "no batches yet"), ("Nothing", "Unknown medicine")):
+        window.medicine_combo.setEditText(name)
+        assert window.radio_group.buttons() == [] and window._selected_batch() is None
+        assert message in window.batch_message.text() and window.record_value.text() == "-"
