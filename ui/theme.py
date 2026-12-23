@@ -283,12 +283,6 @@ def _stylesheet() -> str:
     QCheckBox::indicator:checked {{ background: {PRIMARY}; border-color: {PRIMARY};
                                     image: url("{check}"); }}
 
-    QRadioButton {{ spacing: 8px; padding: 3px 0; }}
-    QRadioButton::indicator {{ width: 14px; height: 14px; border-radius: 8px;
-                               border: 1px solid {BORDER_STRONG}; background: {SURFACE}; }}
-    QRadioButton::indicator:checked {{ width: 6px; height: 6px; border: 5px solid {PRIMARY}; }}
-    QRadioButton:focus {{ text-decoration: underline; }}
-
     QGroupBox {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px;
                  margin-top: 16px; padding: 14px 10px 8px 10px; font-weight: 700; }}
     QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {PRIMARY}; }}

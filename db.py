@@ -416,7 +416,7 @@ def batches_for_medicine(conn, medicine_id: int):
     """All batches of one medicine with their remaining quantity."""
     return conn.execute(
         f"""
-        SELECT b.id, b.batch_no, b.expiry_date,
+        SELECT b.id, b.batch_no, b.expiry_date, b.created_at,
                COALESCE(SUM({SIGNED_QTY}), 0) AS remaining
         FROM batches b
         LEFT JOIN transactions t ON t.batch_id = b.id
@@ -576,6 +576,12 @@ def stock_count_rows(conn):
     return conn.execute(
         LOG_SELECT + " WHERE t.reason LIKE 'Stock count%' AND " + LIVE_MEDICINE +
         " ORDER BY t.id DESC").fetchall()
+
+
+def entry_group_ids(conn, entry_group: str) -> list[int]:
+    """Ids of the log rows saved together as one entry, newest first."""
+    return [r["id"] for r in conn.execute(
+        "SELECT id FROM transactions WHERE entry_group = ? ORDER BY id DESC", (entry_group,))]
 
 
 def audit_rows(conn):

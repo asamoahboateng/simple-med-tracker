@@ -12,8 +12,8 @@ def _stock(conn, name="Paracetamol"):
     return db.medicine_stock(conn, db.find_medicine(conn, name)["id"])
 
 
-def count(conn, qty, batch="B001", on="2026-06-12", name="Paracetamol", **kw):
-    return logic.set_stock(conn, on, name, qty, batch, today=TODAY, entered_by="Ama", **kw)
+def count(conn, qty, on="2026-06-12", name="Paracetamol", **kw):
+    return logic.set_stock(conn, on, name, qty, today=TODAY, entered_by="Ama", **kw)
 
 
 def _last(conn):
@@ -23,7 +23,7 @@ def _last(conn):
 def test_count_lower_than_recorded_saves_a_removal(conn, add):
     add(qty=100)
     result = count(conn, 92)
-    assert (result.previous, result.counted, result.change, result.new_stock) == (100, 92, -8, 92)
+    assert (result.previous, result.counted, result.change) == (100, 92, -8)
     row = _last(conn)
     assert (row["type"], row["quantity"], row["balance_after"], row["entered_by"]) == (
         logic.REMOVED, 8, 92, "Ama")
@@ -50,40 +50,72 @@ def test_matching_count_saves_nothing(conn, add):
     assert result.change == 0 and len(logic.log_rows(conn)) == 1
 
 
-def test_count_only_touches_the_chosen_batch(conn, add):
-    add(qty=100, batch="A")
-    add(qty=50, batch="B", expiry="2027-06-30")
-    count(conn, 0, batch="a")
-    remaining = {b["batch_no"]: b["remaining"] for b in logic.batch_rows(conn)}
-    assert remaining == {"A": 0, "B": 50}
+def _remaining(conn):
+    return {b["batch_no"]: b["remaining"] for b in logic.batch_rows(conn)}
+
+
+def test_the_difference_goes_to_the_first_batch_created(conn, add):
+    add(qty=100, batch="FIRST", expiry="2028-01-31")
+    add(qty=150, batch="SECOND", expiry="2027-01-31")      # expires sooner, created later
+    result = count(conn, 240)
+    assert (result.previous, result.change, result.batch_changes) == (250, -10, [("FIRST", -10)])
+    assert _remaining(conn) == {"FIRST": 90, "SECOND": 150}
+    count(conn, 300)
+    assert _remaining(conn) == {"FIRST": 150, "SECOND": 150}
+
+
+def test_first_created_goes_by_creation_time_not_id(conn, add):
+    add(qty=10, batch="SYNCED-LATER")
+    add(qty=10, batch="OLDER")
+    conn.execute("UPDATE batches SET created_at = '2020-01-01 08:00:00' WHERE batch_no = 'OLDER'")
+    assert count(conn, 25).batch_changes == [("OLDER", 5)]
+
+
+def test_a_large_reduction_continues_with_the_next_batches(conn, add):
+    for batch in ("A", "B", "C"):
+        add(qty=100, batch=batch)
+    result = count(conn, 130)
+    assert result.batch_changes == [("A", -100), ("B", -70)]
+    assert _remaining(conn) == {"A": 0, "B": 30, "C": 100}
+    rows = sorted(logic.log_rows(conn), key=lambda r: r["id"])[-2:]
+    assert [r["balance_after"] for r in rows] == [200, 130]
+
+    # Undoing either row reverses the whole count, and undoing that puts it all back.
+    [first, _] = [r for r in logic.audit_rows(conn) if r["can_reverse"]]
+    assert logic.reverse_stock_count(conn, first["tx_id"], changed_by="Kofi") == 300
+    assert _remaining(conn) == {"A": 100, "B": 100, "C": 100}
+    reversed_rows = logic.audit_rows(conn)
+    assert [r["action"] for r in reversed_rows] == [logic.AUDIT_REVERSED] * 2
+    assert logic.restore_audit(conn, reversed_rows[0]["id"], changed_by="Kofi") == 2
+    assert _remaining(conn) == {"A": 0, "B": 30, "C": 100}
 
 
 def test_count_never_creates_a_medicine_or_batch(conn, add):
-    add(qty=100)
-    with pytest.raises(logic.ValidationError, match="no batch 'NEW1'"):
-        count(conn, 30, batch="NEW1")
     with pytest.raises(logic.ValidationError, match="not in the medicine list"):
         count(conn, 30, name="Amoxicillin")
-    assert [b["batch_no"] for b in logic.batch_rows(conn)] == ["B001"]
     assert db.find_medicine(conn, "Amoxicillin") is None
+    logic.create_medicine(conn, "Aspirin", "tablets")
+    with pytest.raises(logic.ValidationError, match="no batches yet"):
+        count(conn, 30, name="Aspirin")
+    assert logic.batch_rows(conn) == []
 
 
-def test_countable_batches_include_empty_and_expired_ones(conn, add):
-    add(qty=10, batch="EMPTY", expiry="2026-12-31")
-    add(qty=20, batch="LATE", expiry="2028-01-31")
-    add(qty=30, batch="EXPIRED", expiry="2026-06-05")
-    add(qty=5, batch="OTHER", name="Ibuprofen")
-    count(conn, 0, batch="EMPTY")
-    assert [(b.batch_no, b.remaining) for b in logic.countable_batches(conn, "paracetamol")] == [
-        ("EXPIRED", 30), ("LATE", 20), ("EMPTY", 0)]
-    assert logic.countable_batches(conn, "Unknown") == []
+def test_expiry_date_changes_on_all_batches(conn, add):
+    add(qty=10, batch="A", expiry="2027-01-31")
+    add(qty=10, batch="B", expiry="2028-01-31")
+    add(qty=10, batch="OTHER", expiry="2027-06-30", name="Ibuprofen")
+    count(conn, 25)                                   # no date given: all left as they are
+    assert {b["expiry"] for b in logic.medicine_batches(
+        conn, db.find_medicine(conn, "Paracetamol")["id"])} == {"2027-01-31", "2028-01-31"}
+    assert count(conn, 25, expiry_date="2029-05-31").expiry_changed
+    assert {b["batch_no"]: b["expiry"] for b in logic.batch_rows(conn)} == {
+        "A": "2029-05-31", "B": "2029-05-31", "OTHER": "2027-06-30"}
 
 
 def test_count_can_correct_the_expiry_date(conn, add):
     add(qty=100)
     result = count(conn, 90, expiry_date="2028-05-31", note="Shelf check")
-    assert (result.previous_expiry.isoformat(), result.expiry.isoformat()) == (
-        "2027-01-31", "2028-05-31")
+    assert result.expiry_changed and result.previous_expiries == [logic.to_date("2027-01-31")]
     assert logic.batch_rows(conn)[0]["expiry"] == "2028-05-31"
     assert _last(conn)["reason"] == ("Stock count: counted 90, was 100 - expiry changed from "
                                      "2027-01-31 to 2028-05-31 - Shelf check")
@@ -171,55 +203,52 @@ def dialog(conn, isolated_settings, monkeypatch):
     return _open
 
 
-def test_dialog_lists_up_to_four_batches_as_radio_buttons(conn, add, dialog):
-    for n in range(4):
-        add(qty=10 + n, batch=f"B{n}")
+def test_dialog_counts_all_batches_together(conn, add, dialog):
+    add(qty=100, batch="A")
+    add(qty=150, batch="B")
     window = dialog()
-    buttons = window.radio_group.buttons()
-    assert len(buttons) == 4 and "B0" in buttons[0].text() and "10 tablets" in buttons[0].text()
-    assert not window.batch_radios.isHidden() and window.batch_combo.isHidden()
-
-    window.save()                                     # nothing chosen yet
-    assert window.shown == ["Choose the batch that was counted."]
-    assert not window.expiry_edit.isEnabled()
-    buttons[2].click()
-    assert window.record_value.text() == "12" and window.qty_spin.value() == 12
-    assert window.expiry_edit.isEnabled()
-    window.qty_spin.setValue(7)
-    window.save()
-    assert {b["batch_no"]: b["remaining"] for b in logic.batch_rows(conn)} == {
-        "B0": 10, "B1": 11, "B2": 7, "B3": 13}
-
-
-def test_dialog_lists_five_batches_in_a_dropdown(conn, add, dialog):
-    for n in range(5):
-        add(qty=10 + n, batch=f"B{n}")
-    window = dialog()
-    assert window.batch_combo.count() == 5 and window.batch_combo.currentIndex() == -1
-    assert window.batch_radios.isHidden() and not window.batch_combo.isHidden()
-    window.batch_combo.setCurrentIndex(4)
-    window.qty_spin.setValue(20)
+    assert window.record_value.text() == "250" and window.qty_spin.value() == 250
+    assert "2 batches" in window.message.text() and window.change_expiry.isHidden()
+    window.qty_spin.setValue(240)
     window.expiry_edit.setDate(QDate(2029, 3, 31))
     window.save()
-    assert db.batch_stock(conn, window.batches[4].batch_id) == 20
+    assert "Batch A: -10" in window.shown[-1] and "all 2 batches: 2029-03-31" in window.shown[-1]
+    assert _remaining(conn) == {"A": 90, "B": 150}
+    assert {b["expiry"] for b in logic.batch_rows(conn)} == {"2029-03-31"}
+
+
+def test_dialog_keeps_different_expiry_dates_unless_asked(conn, add, dialog):
+    add(qty=100, batch="A", expiry="2028-01-31")
+    add(qty=150, batch="B", expiry="2027-01-31")
+    window = dialog()
+    assert not window.change_expiry.isHidden() and not window.expiry_edit.isEnabled()
+    window.qty_spin.setValue(255)
+    window.save()
     assert {b["batch_no"]: b["expiry"] for b in logic.batch_rows(conn)} == {
-        "B0": "2027-01-31", "B1": "2027-01-31", "B2": "2027-01-31", "B3": "2027-01-31",
-        "B4": "2029-03-31"}
+        "A": "2028-01-31", "B": "2027-01-31"}
+
+    window = dialog()
+    window.change_expiry.setChecked(True)
+    assert window.expiry_edit.isEnabled()
+    window.save()                                     # the soonest date is suggested
+    assert {b["expiry"] for b in logic.batch_rows(conn)} == {"2027-01-31"}
+    assert _remaining(conn) == {"A": 105, "B": 150}
 
 
-def test_dialog_batches_follow_the_medicine(conn, add, dialog):
-    for n in range(5):
-        add(batch=f"B{n}")
+def test_dialog_follows_the_medicine(conn, add, dialog):
+    add(batch="A", expiry="2028-01-31")
+    add(batch="B", expiry="2027-01-31")
     add(qty=8, batch="IBU", name="Ibuprofen")
     logic.create_medicine(conn, "Aspirin", "tablets")
     window = dialog()
+    window.change_expiry.setChecked(True)
     window.medicine_combo.setEditText("Ibuprofen")
-    assert window.batch_box.isHidden()                # one batch: not shown, already in use
-    assert window.record_value.text() == "8" and window.qty_spin.value() == 8
+    assert window.message.isHidden() and window.change_expiry.isHidden()
+    assert window.record_value.text() == "8" and window.expiry_edit.isEnabled()
     for name, message in (("Aspirin", "no batches yet"), ("Nothing", "Unknown medicine")):
         window.medicine_combo.setEditText(name)
-        assert window.radio_group.buttons() == [] and window._selected_batch() is None
         assert message in window.message.text() and window.record_value.text() == "-"
+        assert not window.qty_spin.isEnabled() and not window.expiry_edit.isEnabled()
 
 
 def test_dialog_changes_only_the_expiry_of_a_single_batch(conn, add, dialog):
