@@ -144,8 +144,8 @@ If you ran `setup.bat` or `setup.sh`, this step is already done.
 **Cloud backup keys (optional):** to build or run a copy that can back up to the cloud, put the
 Versity keys in a file called `.env` in the project folder:
 ```
-accesskey=...
-secretkey=...
+versity_access_key=...
+versity_secret_key=...
 ```
 `.env` is never committed. The build scripts turn it into `cloud_keys.py` (also never committed);
 when running from source, run `python scripts/make_cloud_keys.py` once. Without keys everything
@@ -269,7 +269,7 @@ repositories, and private repositories get free monthly build minutes.
    password. To create one: GitHub → Settings → Developer settings → Personal access tokens.
    Give it the "repo" and "workflow" permissions.
 4. For cloud backup, add the Versity keys as repository secrets (**Settings → Secrets and variables
-   → Actions → New repository secret**): `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, with the
+   → Actions → New repository secret**): `VERSITY_ACCESS_KEY` and `VERSITY_SECRET_KEY`, with the
    values from `.env`.
 
 **Every time you want new builds:**

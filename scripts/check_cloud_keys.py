@@ -1,7 +1,7 @@
 """
 scripts/check_cloud_keys.py - Check the storage keys before a release is built.
 
-Reads MINIO_ACCESS_KEY / MINIO_SECRET_KEY (GitHub Actions secrets) and makes one read-only
+Reads VERSITY_ACCESS_KEY / VERSITY_SECRET_KEY (GitHub Actions secrets) and makes one read-only
 request to the bucket, so a release never ships with missing or wrong keys. The keys are
 never printed. Messages use GitHub's ::error:: / ::warning:: format.
 
@@ -28,11 +28,11 @@ def main() -> int:
     parser.add_argument("--endpoint", default=config.CLOUD_ENDPOINT)
     args = parser.parse_args()
 
-    access = os.environ.get("MINIO_ACCESS_KEY", "").strip()
-    secret = os.environ.get("MINIO_SECRET_KEY", "").strip()
+    access = os.environ.get("VERSITY_ACCESS_KEY", "").strip()
+    secret = os.environ.get("VERSITY_SECRET_KEY", "").strip()
     if not (access and secret):
         level = "warning" if args.allow_missing else "error"
-        print(f"::{level}::MINIO_ACCESS_KEY and MINIO_SECRET_KEY are not set "
+        print(f"::{level}::VERSITY_ACCESS_KEY and VERSITY_SECRET_KEY are not set "
               f"(Settings > Secrets and variables > Actions). Without them cloud backup "
               f"will not be available in this build.")
         return 0 if args.allow_missing else 1

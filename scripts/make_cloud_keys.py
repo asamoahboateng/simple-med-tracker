@@ -1,8 +1,8 @@
 """
 scripts/make_cloud_keys.py - Write cloud_keys.py with the storage keys before a build.
 
-The keys come from the MINIO_ACCESS_KEY / MINIO_SECRET_KEY environment variables (GitHub
-Actions secrets) or else from `accesskey=` / `secretkey=` lines in .env. Without keys the
+The keys come from the VERSITY_ACCESS_KEY / VERSITY_SECRET_KEY environment variables (GitHub
+Actions secrets) or else from `versity_access_key=` / `versity_secret_key=` lines in .env. Without keys the
 build still works; cloud backup then says it is not available. The keys are never printed.
 
     python scripts/make_cloud_keys.py [--env .env] [--out cloud_keys.py]
@@ -34,8 +34,8 @@ def main() -> None:
     args = parser.parse_args()
 
     file_values = read_env_file(Path(args.env))
-    access = os.environ.get("MINIO_ACCESS_KEY") or file_values.get("accesskey", "")
-    secret = os.environ.get("MINIO_SECRET_KEY") or file_values.get("secretkey", "")
+    access = os.environ.get("VERSITY_ACCESS_KEY") or file_values.get("versity_access_key", "")
+    secret = os.environ.get("VERSITY_SECRET_KEY") or file_values.get("versity_secret_key", "")
     out = Path(args.out)
     if not (access and secret):
         out.unlink(missing_ok=True)          # never ship keys left over from an older build

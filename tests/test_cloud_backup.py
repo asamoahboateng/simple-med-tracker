@@ -111,7 +111,7 @@ def test_download_old_backup_elsewhere_writes_nothing(fake_s3, tmp_path, memory_
 
 def _make_keys(tmp_path, env_text, extra_env=None):
     (tmp_path / ".env").write_text(env_text)
-    env = {k: v for k, v in __import__("os").environ.items() if not k.startswith("MINIO_")}
+    env = {k: v for k, v in __import__("os").environ.items() if not k.startswith("VERSITY_")}
     env.update(extra_env or {})
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "make_cloud_keys.py"),
                            "--env", str(tmp_path / ".env"), "--out", str(tmp_path / "k.py")],
@@ -119,7 +119,7 @@ def _make_keys(tmp_path, env_text, extra_env=None):
 
 
 def test_make_cloud_keys_from_env_file(tmp_path):
-    result = _make_keys(tmp_path, "#minio\naccesskey=AKEY123\nsecretkey=SKEY456\n")
+    result = _make_keys(tmp_path, "#versity\nversity_access_key=AKEY123\nversity_secret_key=SKEY456\n")
     text = (tmp_path / "k.py").read_text()
     assert 'ACCESS_KEY = "AKEY123"' in text and 'SECRET_KEY = "SKEY456"' in text
     assert "AKEY123" not in result.stdout + result.stderr
@@ -127,8 +127,8 @@ def test_make_cloud_keys_from_env_file(tmp_path):
 
 
 def test_make_cloud_keys_prefers_environment(tmp_path):
-    _make_keys(tmp_path, "accesskey=FILE\nsecretkey=FILE\n",
-               {"MINIO_ACCESS_KEY": "ENVA", "MINIO_SECRET_KEY": "ENVS"})
+    _make_keys(tmp_path, "versity_access_key=FILE\nversity_secret_key=FILE\n",
+               {"VERSITY_ACCESS_KEY": "ENVA", "VERSITY_SECRET_KEY": "ENVS"})
     assert 'ACCESS_KEY = "ENVA"' in (tmp_path / "k.py").read_text()
 
 

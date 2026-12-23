@@ -78,8 +78,8 @@ aws s3api put-bucket-policy --endpoint-url https://storage.kalourmade.com \
   --bucket medtracker --policy file://medtracker-policy.json
 ```
 
-This replaces any policy the bucket already has. The keys go in `.env` (`accesskey=...`,
-`secretkey=...`; git-ignored).
+This replaces any policy the bucket already has. The keys go in `.env` (`versity_access_key=...`,
+`versity_secret_key=...`; git-ignored).
 
 ## 3. Old backups
 
@@ -90,8 +90,7 @@ MedTracker never deletes backups. Remove old ones on the server when space matte
 - **Locally:** `build.sh` / `build.bat` / `build-linux.sh` run `scripts/make_cloud_keys.py`, which
   reads `.env` and writes `cloud_keys.py` (git-ignored) into the build.
 - **GitHub Actions:** add two repository secrets (Settings → Secrets and variables → Actions):
-  `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, with the values from `.env`. (The names are left over
-  from the MinIO server used before; they hold the Versity keys.)
+  `VERSITY_ACCESS_KEY` and `VERSITY_SECRET_KEY`, with the values from `.env`.
 
 Before anything is built, the workflow checks the keys (`scripts/check_cloud_keys.py`): they
 must be set and Versity must accept them (one read-only request). A release (tag push) stops there

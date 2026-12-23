@@ -57,8 +57,8 @@ jobs:
 
       - name: Check the storage keys
         env:
-          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
-          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+          VERSITY_ACCESS_KEY: ${{ secrets.VERSITY_ACCESS_KEY }}
+          VERSITY_SECRET_KEY: ${{ secrets.VERSITY_SECRET_KEY }}
           EVENT: ${{ github.event_name }}
         run: |
           python -m pip install -q "$(grep -i '^platformdirs==' requirements.txt)"
@@ -154,8 +154,8 @@ jobs:
         # Repository secrets (Settings > Secrets and variables > Actions). Without them the
         # build still works and cloud backup says it is not available.
         env:
-          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
-          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+          VERSITY_ACCESS_KEY: ${{ secrets.VERSITY_ACCESS_KEY }}
+          VERSITY_SECRET_KEY: ${{ secrets.VERSITY_SECRET_KEY }}
         run: '"$VENV_PY" scripts/make_cloud_keys.py'
 
       - name: Build with PyInstaller
