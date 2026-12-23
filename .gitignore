@@ -20,10 +20,10 @@ __pycache__/
 .vscode/
 .idea/
 
-# Local secrets (MinIO keys) - never commit
+# Local secrets (storage keys) - never commit
 .env
 
-# MinIO keys generated at build time from .env / GitHub secrets - never commit
+# Storage keys generated at build time from .env / GitHub secrets - never commit
 cloud_keys.py
 
 # Sync server settings (holds the database password)

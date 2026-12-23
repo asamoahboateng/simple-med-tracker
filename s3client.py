@@ -1,8 +1,8 @@
 """
-s3client.py - Uploading, downloading and listing files on an S3-compatible server (MinIO).
+s3client.py - Uploading, downloading and listing files on an S3-compatible server (Versity).
 
 Pure Python (no Qt, no extra packages) so it can be tested like updater.py. Requests are
-signed with AWS Signature Version 4, which MinIO understands, and sent with urllib.
+signed with AWS Signature Version 4, which the server understands, and sent with urllib.
 Error messages never contain the keys and are safe to show to the user.
 """
 
@@ -28,7 +28,7 @@ class S3Error(Exception):
 
 @dataclass
 class S3Config:
-    endpoint: str          # e.g. https://s3.kalourmade.com
+    endpoint: str          # e.g. https://storage.kalourmade.com
     bucket: str
     access_key: str
     secret_key: str

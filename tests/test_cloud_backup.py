@@ -134,7 +134,7 @@ def test_make_cloud_keys_prefers_environment(tmp_path):
 
 def test_make_cloud_keys_without_keys_still_succeeds(tmp_path):
     result = _make_keys(tmp_path, "# nothing here\n")
-    assert "No MinIO keys found" in result.stdout
+    assert "No storage keys found" in result.stdout
     assert not (tmp_path / "k.py").exists()
 
 
@@ -148,4 +148,4 @@ def test_keys_give_config(monkeypatch):
     fake.ACCESS_KEY, fake.SECRET_KEY = "a", "s"
     monkeypatch.setitem(sys.modules, "cloud_keys", fake)
     cfg = cloud_config()
-    assert (cfg.endpoint, cfg.bucket, cfg.access_key) == ("https://s3.kalourmade.com", "medtracker-inventory", "a")
+    assert (cfg.endpoint, cfg.bucket, cfg.access_key) == ("https://storage.kalourmade.com", "medtracker", "a")

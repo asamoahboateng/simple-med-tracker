@@ -1,5 +1,5 @@
 """
-scripts/check_cloud_keys.py - Check the MinIO keys before a release is built.
+scripts/check_cloud_keys.py - Check the storage keys before a release is built.
 
 Reads MINIO_ACCESS_KEY / MINIO_SECRET_KEY (GitHub Actions secrets) and makes one read-only
 request to the bucket, so a release never ships with missing or wrong keys. The keys are
@@ -41,10 +41,10 @@ def main() -> int:
     try:
         list_objects(cfg, "medtracker-key-check/", timeout=30)   # read-only, matches nothing
     except S3Error as exc:
-        print(f"::error::The MinIO keys did not work with {args.endpoint} "
+        print(f"::error::The storage keys did not work with {args.endpoint} "
               f"(bucket '{config.CLOUD_BUCKET}'): {exc}")
         return 1
-    print(f"MinIO keys work with {args.endpoint} (bucket '{config.CLOUD_BUCKET}').")
+    print(f"Storage keys work with {args.endpoint} (bucket '{config.CLOUD_BUCKET}').")
     return 0
 
 

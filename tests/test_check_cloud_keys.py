@@ -1,4 +1,4 @@
-"""scripts/check_cloud_keys.py: the release build stops early when the MinIO keys are missing or wrong."""
+"""scripts/check_cloud_keys.py: the release build stops early when the storage keys are missing or wrong."""
 
 import os
 import subprocess
@@ -32,7 +32,7 @@ def test_working_keys_pass(fake_s3):
     result = run("--endpoint", fake_s3.cfg.endpoint,
                  keys={"MINIO_ACCESS_KEY": "AKEY123", "MINIO_SECRET_KEY": "SKEY456"})
     assert result.returncode == 0, result.stdout
-    assert "MinIO keys work" in result.stdout
+    assert "Storage keys work" in result.stdout
     assert "AKEY123" not in result.stdout + result.stderr
     assert "SKEY456" not in result.stdout + result.stderr
 

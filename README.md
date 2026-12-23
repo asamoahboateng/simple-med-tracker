@@ -2,7 +2,7 @@
 
 A desktop app for tracking medicine stock and dispensing in a small pharmacy or clinic.
 It runs on Windows, macOS and Linux, works fully offline, and keeps its data in one
-local SQLite database file. Backups can also be uploaded to the cloud (MinIO).
+local SQLite database file. Backups can also be uploaded to the cloud (Versity).
 
 - **Dashboard**: summary figures; what needs attention (out of stock, expiring, expired); an expiry shelf showing every batch by the month it expires; running low, stock health and this month's dispensing
 - **Add Stock** / **Record Dispensed** / **Remove Stock**: data-entry dialogs. Dispensing takes stock from the batch that expires first (FEFO) automatically.
@@ -40,9 +40,9 @@ local SQLite database file. Backups can also be uploaded to the cloud (MinIO).
 | `updater.py`, `ui/update_bar.py`, `ui/update_flow.py` | Update checking, downloading and installing (see **Updates** below). |
 | `installer/medtracker.iss` | Inno Setup script that builds the Windows installer. |
 | `scripts/make_manifest.py` | Writes `latest.json`, the file installed copies read to find updates. |
-| `scripts/make_cloud_keys.py` | Before a build: writes the MinIO keys from `.env` (or GitHub secrets) into `cloud_keys.py`, which is never committed. |
-| `scripts/check_cloud_keys.py` | Run first by the release workflow: stops a release whose MinIO keys are missing or rejected. |
-| `docs/minio-setup.md` | Setting up the MinIO server and the keys for cloud backup. |
+| `scripts/make_cloud_keys.py` | Before a build: writes the Versity keys from `.env` (or GitHub secrets) into `cloud_keys.py`, which is never committed. |
+| `scripts/check_cloud_keys.py` | Run first by the release workflow: stops a release whose Versity keys are missing or rejected. |
+| `docs/versity-setup.md` | Setting up the Versity server and the keys for cloud backup. |
 | `build-linux.sh` / `build-all.sh` | From a Mac: build the Linux version with Docker / build everything this Mac can build. |
 | `run.bat` / `run.sh` | Start the app with the `.venv` Python. No activation needed. |
 | `.github/workflows/build.yml` | Builds on GitHub when you push a version tag (Windows; add macOS/Linux via the tag message). |
@@ -142,14 +142,14 @@ pip install -r requirements.txt -r requirements-dev.txt
 If you ran `setup.bat` or `setup.sh`, this step is already done.
 
 **Cloud backup keys (optional):** to build or run a copy that can back up to the cloud, put the
-MinIO keys in a file called `.env` in the project folder:
+Versity keys in a file called `.env` in the project folder:
 ```
 accesskey=...
 secretkey=...
 ```
 `.env` is never committed. The build scripts turn it into `cloud_keys.py` (also never committed);
 when running from source, run `python scripts/make_cloud_keys.py` once. Without keys everything
-else works, and cloud backup says it is not available. See [docs/minio-setup.md](docs/minio-setup.md).
+else works, and cloud backup says it is not available. See [docs/versity-setup.md](docs/versity-setup.md).
 
 ### c) Run the app from source
 
@@ -268,7 +268,7 @@ repositories, and private repositories get free monthly build minutes.
    When git asks for a password, use a GitHub **personal access token**, not your GitHub
    password. To create one: GitHub → Settings → Developer settings → Personal access tokens.
    Give it the "repo" and "workflow" permissions.
-4. For cloud backup, add the MinIO keys as repository secrets (**Settings → Secrets and variables
+4. For cloud backup, add the Versity keys as repository secrets (**Settings → Secrets and variables
    → Actions → New repository secret**): `MINIO_ACCESS_KEY` and `MINIO_SECRET_KEY`, with the
    values from `.env`.
 
@@ -289,8 +289,8 @@ repositories, and private repositories get free monthly build minutes.
    ```
    The same words in the tagged commit's message work too.
 3. Open your repository on GitHub and click the **Actions** tab to watch the progress. It takes about 10–15 minutes.
-   First the MinIO keys are checked: a release stops there, with the reason, if they are missing
-   or MinIO rejects them. Then each machine runs the tests and builds.
+   First the Versity keys are checked: a release stops there, with the reason, if they are missing
+   or Versity rejects them. Then each machine runs the tests and builds.
 4. When it finishes, go to **Releases** (on the right of the repository's main page). Download
    (only the platforms you built are there):
    - `MedTracker-Setup-<version>.exe` for Windows 10/11 (the installer; installed copies update themselves),
@@ -342,7 +342,7 @@ If MedTracker runs from source, or on a Mac or Linux, it tells you a new version
 
 1. Set `APP_VERSION` in `config.py`, commit, then tag it with the same number and push the tag:
    `git tag -a v1.6.9 -m "What changed (shown as the release notes)"` and `git push origin v1.6.9`.
-   The workflow refuses to publish if the tag and `APP_VERSION` differ, or if the MinIO keys
+   The workflow refuses to publish if the tag and `APP_VERSION` differ, or if the Versity keys
    (repository secrets) are missing or don't work.
 2. GitHub builds the Windows folder, packs it with Inno Setup into `MedTracker-Setup-1.2.0.exe`, writes
    `latest.json` (version, download link, SHA-256, size, release notes) and attaches the installer,
@@ -463,7 +463,7 @@ If MedTracker runs from source, or on a Mac or Linux, it tells you a new version
   **File → Restore from backup** replaces the current data, but first saves a safety copy of
   your current data in the `backups` folder.
 - **Cloud backup**: the **☁ Back up** button in the menu bar (or **File → Back up to cloud**,
-  Ctrl+Shift+B) uploads a compressed copy to the MinIO server as
+  Ctrl+Shift+B) uploads a compressed copy to the Versity server as
   `<computer name>/medtracker_<date>_<time>.db.gz`. No setup or passphrase is needed, so anyone
   can press it. The backups are not encrypted: keep the bucket private and the keys secret. Nothing is overwritten: every backup is
   kept. The upload runs in the background; hover over the button to see when the last one was made.
@@ -472,7 +472,7 @@ If MedTracker runs from source, or on a Mac or Linux, it tells you a new version
     usual confirmation and safety copy. No passphrase is asked for. Older encrypted backups
     (`.db.gz.enc`, made by 1.4.x) restore only on a computer that saved their passphrase.
   - **Before updates:** each update's `before-update-…` copy is also uploaded first (see **Updates**).
-  - Server setup and keys: [docs/minio-setup.md](docs/minio-setup.md).
+  - Server setup and keys: [docs/versity-setup.md](docs/versity-setup.md).
 
 If something unexpected happens, a message box explains it, and the full details are written
 to `medtracker.log` in the data folder. Send that file to whoever supports you.

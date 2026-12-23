@@ -1,5 +1,5 @@
 """
-cloud_backup.py - Backing the database up to the MinIO server and getting it back.
+cloud_backup.py - Backing the database up to the Versity server and getting it back.
 
 Pure Python (no Qt) so it can be tested like updater.py. A backup is the database file
 compressed with gzip (<pc name>/medtracker_<date>_<time>.db.gz), so no passphrase is needed
@@ -75,7 +75,7 @@ def unpack(blob: bytes, passphrase: str = "") -> bytes:
 # --------------------------------------------------------------------------
 
 def cloud_config() -> S3Config | None:
-    """The MinIO connection, or None if this build has no keys (cloud_keys.py)."""
+    """The Versity connection, or None if this build has no keys (cloud_keys.py)."""
     try:
         keys = importlib.import_module("cloud_keys")
     except ImportError:

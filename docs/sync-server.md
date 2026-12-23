@@ -34,7 +34,7 @@ company): the bundled Postgres's login is; on a shared Postgres, `server/db-init
 ## 2. HTTPS at sync.kalourmade.com
 
 Point a DNS record for `sync.kalourmade.com` at the server and forward it to
-`http://127.0.0.1:8000` in the same proxy that serves `s3.kalourmade.com`. For example:
+`http://127.0.0.1:8000` in the same proxy that serves `storage.kalourmade.com`. For example:
 
 **Caddy**
 
@@ -142,7 +142,7 @@ database nightly, the control one and each company's, e.g. with `pg_dumpall` fro
 
 One company on its own: `pg_dump -U medtracker -Fc medtracker__acme > acme.dump`.
 
-Optionally copy each dump to MinIO with `mc cp`. To restore one company (this replaces its shared
+Optionally copy each dump to the Versity storage with `aws s3 cp --endpoint-url https://storage.kalourmade.com`. To restore one company (this replaces its shared
 data for all its computers; afterwards use **Reset from shared data** on each of them):
 
 ```sh
