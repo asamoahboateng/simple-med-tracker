@@ -432,7 +432,8 @@ class SetStockResult:
     medicine_name: str
     unit: str
     batch_no: str
-    expiry: date
+    expiry: date                      # after the count
+    previous_expiry: date
     counted: int                      # what the user counted on the shelf
     previous: int                     # what the batch held before
     change: int                       # counted - previous (0 = nothing saved)
@@ -452,8 +453,8 @@ def countable_batches(conn, medicine_name: str) -> list[BatchStock]:
                   key=lambda b: (b.remaining <= 0, b.expiry, b.batch_id))
 
 
-def set_stock(conn, count_date, medicine_name, counted, batch_no, note: str = "",
-              today: date | None = None, now: datetime | None = None,
+def set_stock(conn, count_date, medicine_name, counted, batch_no, expiry_date=None,
+              note: str = "", today: date | None = None, now: datetime | None = None,
               entered_by: str = "") -> SetStockResult:
     """
     Record a stock count: set an existing batch's stock to the quantity counted on hand.
@@ -464,6 +465,10 @@ def set_stock(conn, count_date, medicine_name, counted, batch_no, note: str = ""
     log (each with an audit record) to reverse it. Nothing is saved when the
     count matches. New medicines and batches are refused: they come in through
     add_stock.
+
+    expiry_date corrects the batch's expiry date at the same time (NO_EXPIRY =
+    never expires, None = leave it as it is). The log entry mentions the change,
+    but reversing the count does not put the old expiry date back.
     """
     today = today or date.today()
     count_date = to_date(count_date)
@@ -472,6 +477,8 @@ def set_stock(conn, count_date, medicine_name, counted, batch_no, note: str = ""
     medicine_name = require_text(medicine_name, "Medicine name")
     batch_no = require_text(batch_no, "Batch number")
     validate_not_future(count_date, today, "stock count")
+    if expiry_date is not None:
+        expiry_date = to_date(expiry_date)
 
     with db.transaction(conn):
         med = find_live_medicine(conn, medicine_name)
@@ -485,9 +492,16 @@ def set_stock(conn, count_date, medicine_name, counted, batch_no, note: str = ""
         previous = db.batch_stock(conn, batch["id"])
         change = counted - previous
         new_stock = db.medicine_stock(conn, med["id"]) + change
+        previous_expiry = to_date(batch["expiry_date"])
+        expiry = previous_expiry if expiry_date is None else expiry_date
+        if expiry != previous_expiry:
+            _update_batch(conn, batch["id"], None, expiry.isoformat())
 
         if change:
             reason = f"{STOCK_COUNT_REASON}: counted {counted:,}, was {previous:,}"
+            if expiry != previous_expiry:
+                reason += (f" - expiry changed from {expiry_label(previous_expiry)} "
+                           f"to {expiry_label(expiry)}")
             if clean(note):
                 reason += f" - {clean(note)}"
             db.insert_transaction(
@@ -499,7 +513,7 @@ def set_stock(conn, count_date, medicine_name, counted, batch_no, note: str = ""
 
     return SetStockResult(
         medicine_name=med["name"], unit=med["unit"], batch_no=batch["batch_no"],
-        expiry=to_date(batch["expiry_date"]), counted=counted, previous=previous,
+        expiry=expiry, previous_expiry=previous_expiry, counted=counted, previous=previous,
         change=change, new_stock=new_stock)
 
 

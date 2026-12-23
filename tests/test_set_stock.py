@@ -1,6 +1,7 @@
 """Set Stock: record a stock count; only the difference is saved, and it can be reversed."""
 
 import pytest
+from PySide6.QtCore import QDate
 
 import db
 import logic
@@ -76,6 +77,22 @@ def test_countable_batches_include_empty_and_expired_ones(conn, add):
     assert [(b.batch_no, b.remaining) for b in logic.countable_batches(conn, "paracetamol")] == [
         ("EXPIRED", 30), ("LATE", 20), ("EMPTY", 0)]
     assert logic.countable_batches(conn, "Unknown") == []
+
+
+def test_count_can_correct_the_expiry_date(conn, add):
+    add(qty=100)
+    result = count(conn, 90, expiry_date="2028-05-31", note="Shelf check")
+    assert (result.previous_expiry.isoformat(), result.expiry.isoformat()) == (
+        "2027-01-31", "2028-05-31")
+    assert logic.batch_rows(conn)[0]["expiry"] == "2028-05-31"
+    assert _last(conn)["reason"] == ("Stock count: counted 90, was 100 - expiry changed from "
+                                     "2027-01-31 to 2028-05-31 - Shelf check")
+
+    count(conn, 90, expiry_date=logic.NO_EXPIRY)      # only the expiry: no log entry
+    assert len(logic.log_rows(conn)) == 2 and _stock(conn) == 90
+    assert not logic.has_expiry(logic.batch_rows(conn)[0]["expiry"])
+    count(conn, 80)                                   # not given: left as it is
+    assert not logic.has_expiry(logic.batch_rows(conn)[0]["expiry"])
 
 
 def test_count_checks(conn, add):
@@ -164,8 +181,10 @@ def test_dialog_lists_up_to_four_batches_as_radio_buttons(conn, add, dialog):
 
     window.save()                                     # nothing chosen yet
     assert window.shown == ["Choose the batch that was counted."]
-    buttons[2].setChecked(True)
-    assert window.record_value.text() == "12"
+    assert not window.expiry_edit.isEnabled()
+    buttons[2].click()
+    assert window.record_value.text() == "12" and window.qty_spin.value() == 12
+    assert window.expiry_edit.isEnabled()
     window.qty_spin.setValue(7)
     window.save()
     assert {b["batch_no"]: b["remaining"] for b in logic.batch_rows(conn)} == {
@@ -180,8 +199,12 @@ def test_dialog_lists_five_batches_in_a_dropdown(conn, add, dialog):
     assert window.batch_radios.isHidden() and not window.batch_combo.isHidden()
     window.batch_combo.setCurrentIndex(4)
     window.qty_spin.setValue(20)
+    window.expiry_edit.setDate(QDate(2029, 3, 31))
     window.save()
     assert db.batch_stock(conn, window.batches[4].batch_id) == 20
+    assert {b["batch_no"]: b["expiry"] for b in logic.batch_rows(conn)} == {
+        "B0": "2027-01-31", "B1": "2027-01-31", "B2": "2027-01-31", "B3": "2027-01-31",
+        "B4": "2029-03-31"}
 
 
 def test_dialog_batches_follow_the_medicine(conn, add, dialog):
@@ -191,10 +214,33 @@ def test_dialog_batches_follow_the_medicine(conn, add, dialog):
     logic.create_medicine(conn, "Aspirin", "tablets")
     window = dialog()
     window.medicine_combo.setEditText("Ibuprofen")
-    [only] = window.radio_group.buttons()             # a single batch is already chosen
-    assert only.isChecked() and window.record_value.text() == "8"
-    assert window.batch_combo.isHidden()
+    assert window.batch_box.isHidden()                # one batch: not shown, already in use
+    assert window.record_value.text() == "8" and window.qty_spin.value() == 8
     for name, message in (("Aspirin", "no batches yet"), ("Nothing", "Unknown medicine")):
         window.medicine_combo.setEditText(name)
         assert window.radio_group.buttons() == [] and window._selected_batch() is None
-        assert message in window.batch_message.text() and window.record_value.text() == "-"
+        assert message in window.message.text() and window.record_value.text() == "-"
+
+
+def test_dialog_changes_only_the_expiry_of_a_single_batch(conn, add, dialog):
+    add(qty=100)
+    window = dialog()
+    assert window.expiry_edit.value().isoformat() == "2027-01-31"
+    window.expiry_edit.setDate(QDate(2028, 5, 31))
+    window.save()
+    assert "Expiry date: 2028-05-31" in window.shown[-1] and "B001" not in window.shown[-1]
+    [batch] = logic.batch_rows(conn)
+    assert (batch["expiry"], batch["remaining"]) == ("2028-05-31", 100)
+    assert len(logic.log_rows(conn)) == 1
+
+
+def test_dialog_no_expiry_date(conn, add, dialog):
+    add(qty=100, expiry=None)
+    window = dialog()
+    assert window.no_expiry.isChecked() and not window.expiry_edit.isEnabled()
+    window.save()
+    assert "Nothing was changed" in window.shown[-1]
+    window = dialog()
+    window.no_expiry.setChecked(False)                # now a date is needed
+    window.save()
+    assert "Expiry date is required" in window.shown[-1]
