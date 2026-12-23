@@ -48,8 +48,6 @@ class SetStockDialog(QDialog):
         self.qty_spin.setRange(0, MAX_QTY)
         self.qty_spin.setGroupSeparatorShown(True)
         self.expiry_edit = OptionalDateEdit()
-        self.change_expiry = QCheckBox()      # only shown when the batches have different dates
-        self.change_expiry.toggled.connect(self._expiry_enabled)
         self.no_expiry = QCheckBox("No expiry date (equipment, devices...)")
         self.no_expiry.toggled.connect(self._expiry_enabled)
         self.note_edit = QLineEdit()
@@ -61,7 +59,6 @@ class SetStockDialog(QDialog):
         form.addRow("Medicine:", self.medicine_combo)
         form.addRow("", self.message)
         form.addRow("Quantity on hand:", self.qty_spin)
-        form.addRow("", self.change_expiry)
         form.addRow("Expiry date:", self.expiry_edit)
         form.addRow("", self.no_expiry)
         form.addRow("Note:", self.note_edit)
@@ -136,11 +133,11 @@ class SetStockDialog(QDialog):
         self.batches = logic.countable_batches(self.conn, med["name"]) if med else []
         self.on_record = sum(b.remaining for b in self.batches)
         expiries = sorted({b.expiry for b in self.batches})
-        self.mixed_expiry = len(expiries) > 1
 
-        if self.mixed_expiry:
+        if len(expiries) > 1:
             message = (f"{len(self.batches)} batches, expiring from "
-                       f"{logic.expiry_label(expiries[0])} to {logic.expiry_label(expiries[-1])}.")
+                       f"{logic.expiry_label(expiries[0])} to {logic.expiry_label(expiries[-1])}. "
+                       f"Changing the expiry date changes it for all of them.")
         elif len(self.batches) > 1:
             message = f"{len(self.batches)} batches with the same expiry date."
         elif med is not None:
@@ -151,11 +148,8 @@ class SetStockDialog(QDialog):
         self.form.setRowVisible(self.message,
                                 bool(self.medicine_combo.text()) and len(self.batches) != 1)
 
-        # Different dates are only replaced by one date when the user asks for it.
-        self.change_expiry.setChecked(False)
-        self.change_expiry.setText(f"Change the expiry date of all {len(self.batches)} batches")
-        self.form.setRowVisible(self.change_expiry, self.mixed_expiry)
-
+        # The soonest date is shown. Batches keep their own dates until it is changed.
+        self.shown_expiry = expiries[0] if expiries else None
         never = bool(expiries) and not logic.has_expiry(expiries[0])
         self.no_expiry.setChecked(never)
         if expiries and not never:
@@ -169,9 +163,8 @@ class SetStockDialog(QDialog):
         self.adjustSize()
 
     def _expiry_enabled(self, *_):
-        can_change = bool(self.batches) and (not self.mixed_expiry or self.change_expiry.isChecked())
-        self.no_expiry.setEnabled(can_change)
-        self.expiry_edit.setEnabled(can_change and not self.no_expiry.isChecked())
+        self.no_expiry.setEnabled(bool(self.batches))
+        self.expiry_edit.setEnabled(bool(self.batches) and not self.no_expiry.isChecked())
 
     def _update_compare(self, *_):
         known = bool(self.batches)
@@ -190,14 +183,12 @@ class SetStockDialog(QDialog):
 
     # --- save ---------------------------------------------------------------
     def _new_expiry(self) -> date | None:
-        """The expiry date to give every batch, or None to leave them as they are."""
-        if self.mixed_expiry and not self.change_expiry.isChecked():
-            return None
+        """The expiry date to give every batch, or None when the user did not change it."""
         expiry = logic.NO_EXPIRY if self.no_expiry.isChecked() else self.expiry_edit.value()
         if expiry is None:
             raise logic.ValidationError(
                 "Expiry date is required (or tick \"No expiry date\" for items that never expire).")
-        return None if all(b.expiry == expiry for b in self.batches) else expiry
+        return None if expiry == self.shown_expiry else expiry
 
     def save(self):
         try:

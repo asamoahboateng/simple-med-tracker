@@ -208,7 +208,7 @@ def test_dialog_counts_all_batches_together(conn, add, dialog):
     add(qty=150, batch="B")
     window = dialog()
     assert window.record_value.text() == "250" and window.qty_spin.value() == 250
-    assert "2 batches" in window.message.text() and window.change_expiry.isHidden()
+    assert "2 batches" in window.message.text()
     window.qty_spin.setValue(240)
     window.expiry_edit.setDate(QDate(2029, 3, 31))
     window.save()
@@ -217,21 +217,20 @@ def test_dialog_counts_all_batches_together(conn, add, dialog):
     assert {b["expiry"] for b in logic.batch_rows(conn)} == {"2029-03-31"}
 
 
-def test_dialog_keeps_different_expiry_dates_unless_asked(conn, add, dialog):
+def test_dialog_keeps_different_expiry_dates_until_the_date_is_changed(conn, add, dialog):
     add(qty=100, batch="A", expiry="2028-01-31")
     add(qty=150, batch="B", expiry="2027-01-31")
     window = dialog()
-    assert not window.change_expiry.isHidden() and not window.expiry_edit.isEnabled()
+    assert window.expiry_edit.value().isoformat() == "2027-01-31"      # the soonest
     window.qty_spin.setValue(255)
     window.save()
     assert {b["batch_no"]: b["expiry"] for b in logic.batch_rows(conn)} == {
         "A": "2028-01-31", "B": "2027-01-31"}
 
     window = dialog()
-    window.change_expiry.setChecked(True)
-    assert window.expiry_edit.isEnabled()
-    window.save()                                     # the soonest date is suggested
-    assert {b["expiry"] for b in logic.batch_rows(conn)} == {"2027-01-31"}
+    window.expiry_edit.setDate(QDate(2029, 3, 31))
+    window.save()
+    assert {b["expiry"] for b in logic.batch_rows(conn)} == {"2029-03-31"}
     assert _remaining(conn) == {"A": 105, "B": 150}
 
 
@@ -241,9 +240,8 @@ def test_dialog_follows_the_medicine(conn, add, dialog):
     add(qty=8, batch="IBU", name="Ibuprofen")
     logic.create_medicine(conn, "Aspirin", "tablets")
     window = dialog()
-    window.change_expiry.setChecked(True)
     window.medicine_combo.setEditText("Ibuprofen")
-    assert window.message.isHidden() and window.change_expiry.isHidden()
+    assert window.message.isHidden()
     assert window.record_value.text() == "8" and window.expiry_edit.isEnabled()
     for name, message in (("Aspirin", "no batches yet"), ("Nothing", "Unknown medicine")):
         window.medicine_combo.setEditText(name)
